@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from "react";
+import React, { useState, useMemo, useEffect } from "react";
 import {
   AreaChart,
   Area,
@@ -64,6 +64,7 @@ function Field({ label, value, onChange, suffix, min = 0, step = 1 }) {
       <span className="fld-box">
         <input
           type="number"
+          inputMode="decimal"
           value={value}
           min={min}
           step={step}
@@ -102,6 +103,7 @@ function FluxRow({ item, onChange, onRemove }) {
       <span className="flux-cell">
         <input
           type="number"
+          inputMode="decimal"
           value={item.montant}
           step={50}
           onChange={(e) => onChange({ montant: Number(e.target.value) })}
@@ -118,6 +120,7 @@ function FluxRow({ item, onChange, onRemove }) {
       <span className="flux-cell">
         <input
           type="number"
+          inputMode="decimal"
           value={item.augmentation}
           step={0.5}
           onChange={(e) => onChange({ augmentation: Number(e.target.value) })}
@@ -497,7 +500,7 @@ export default function App() {
         </section>
 
         {/* -------- Résultats -------- */}
-        <section className="results">
+        <section className="results" id="resultats">
           <div className="synthese">{synthese}</div>
 
           <div className="stats">
@@ -641,6 +644,8 @@ export default function App() {
         </section>
       </div>
 
+      <StickyResult pot={pot} revenu={revenuDebut} alerte={!!depletedAge} />
+
       <footer className="ft">
         Estimation indicative — le taux saisi est un taux nominal annuel,
         capitalisé selon la fréquence choisie. Hors inflation et fiscalité. À
@@ -653,6 +658,58 @@ export default function App() {
 /* ------------------------------------------------------------------ */
 /*  Sous-composants                                                    */
 /* ------------------------------------------------------------------ */
+/* Barre de résultat fixe en bas d'écran (mobile uniquement).
+   Sur téléphone la grille passe en une colonne : les réglages occupent le
+   premier écran et le graphique se retrouve deux écrans plus bas. On ne voit
+   donc jamais l'effet de ce qu'on règle. Cette barre ramène les deux chiffres
+   qui comptent sous les doigts, et sert de raccourci vers les résultats. */
+function StickyResult({ pot, revenu, alerte }) {
+  // La barre fait l'aller ET le retour : une fois sur les résultats, elle
+  // ramène aux réglages. Sinon le tap n'aurait plus aucun effet visible.
+  const [surResultats, setSurResultats] = useState(false);
+
+  useEffect(() => {
+    const el = document.getElementById("resultats");
+    if (!el || typeof IntersectionObserver === "undefined") return;
+    const io = new IntersectionObserver(([e]) => setSurResultats(e.isIntersecting), {
+      threshold: 0.02,
+    });
+    io.observe(el);
+    return () => io.disconnect();
+  }, []);
+
+  const go = () => {
+    const behavior = window.matchMedia("(prefers-reduced-motion: reduce)").matches
+      ? "auto"
+      : "smooth";
+    if (surResultats) window.scrollTo({ top: 0, behavior });
+    else
+      document
+        .getElementById("resultats")
+        ?.scrollIntoView({ behavior, block: "start" });
+  };
+
+  return (
+    <button
+      className="sticky"
+      onClick={go}
+      aria-label={surResultats ? "Revenir aux réglages" : "Voir les résultats détaillés"}
+    >
+      <span className="sticky-i">
+        <em>À la retraite</em>
+        <b>{eur(pot)}</b>
+      </span>
+      <span className="sticky-i">
+        <em>Revenu / mois</em>
+        <b className={alerte ? "ko" : ""}>{eur(revenu)}</b>
+      </span>
+      <span className="sticky-go" aria-hidden="true">
+        {surResultats ? "\u2191" : "\u2193"}
+      </span>
+    </button>
+  );
+}
+
 function Stat({ label, value, sub, color }) {
   return (
     <div className="stat">
@@ -884,5 +941,141 @@ const css = `
 .ft {
   max-width: 1100px; margin: 28px auto 0; font-size: 12px; color: ${C.muted};
   line-height: 1.5;
+}
+
+/* ================================================================== */
+/*  iOS / mobile                                                       */
+/*  Bloc autonome : peut être copié tel quel dans une autre version.   */
+/* ================================================================== */
+
+html { -webkit-text-size-adjust: 100%; }
+body { margin: 0; background: ${C.paper}; overscroll-behavior-y: contain; }
+
+/* Retour tactile discret, pas de menu-loupe à l'appui long sur les
+   contrôles, et suppression du délai de 300 ms sur le tap. */
+button, select, .rng, .seg button {
+  -webkit-tap-highlight-color: rgba(14, 124, 107, .14);
+  -webkit-user-select: none; user-select: none;
+  touch-action: manipulation;
+}
+
+/* Zones sûres : encoche, Dynamic Island, indicateur d'accueil.
+   Nécessite viewport-fit=cover dans index.html. */
+.wrap {
+  padding-left: max(20px, env(safe-area-inset-left));
+  padding-right: max(20px, env(safe-area-inset-right));
+  padding-top: max(32px, env(safe-area-inset-top));
+}
+
+@media (max-width: 860px) {
+  /* --- Zoom automatique de Safari ---------------------------------
+     iOS zoome sur tout champ dont la police est < 16 px, et ne dézoome
+     jamais ensuite. C'est la première cause d'inconfort à la saisie.
+     16 px est le seuil exact : ne pas descendre en dessous. */
+  .fld-box input, .flux-cell input, .flux select { font-size: 16px; }
+
+  /* --- Cibles tactiles : 44 px minimum (Apple HIG / WCAG 2.5.5) ----
+     align-items: stretch est indispensable : sans lui les conteneurs
+     grandissent mais l'input reste petit, et c'est l'input qui reçoit
+     le tap. La cible réelle resterait sous le seuil. */
+  .fld-box { min-height: 48px; align-items: stretch; }
+  .fld-box input { padding: 12px 14px; min-height: 46px; }
+  .fld-box em { display: flex; align-items: center; }
+  .flux-cell { min-height: 46px; align-items: stretch; }
+  .flux-cell input { min-height: 44px; }
+  .flux-cell em { display: flex; align-items: center; }
+  .flux select { min-height: 46px; }
+  .flux-x { min-height: 46px; min-width: 46px; font-size: 22px; }
+  .flux-add, .seg button { min-height: 46px; font-size: 14px; }
+
+  /* Le curseur faisait 4 px de haut pour un pouce de 18 px : la cible la
+     plus difficile de l'app, alors que c'est le réglage principal. On
+     élargit la zone tactile à 44 px sans épaissir le trait visible. */
+  .rng {
+    /* content-box est requis : la règle globale * { box-sizing: border-box }
+       ferait rentrer le padding DANS les 8 px, et la cible retomberait à
+       36 px. Ici 8 + 18 + 18 = 44 px de zone tactile pour un trait de 8 px. */
+    box-sizing: content-box;
+    height: 8px; padding: 18px 0;
+    background-clip: content-box;
+    touch-action: pan-y;
+  }
+  .rng::-webkit-slider-thumb { width: 28px; height: 28px; border-width: 4px; }
+  .rng::-moz-range-thumb { width: 28px; height: 28px; border-width: 4px; }
+
+  /* Place pour la barre collante */
+  .wrap { padding-bottom: calc(104px + env(safe-area-inset-bottom)); }
+  #resultats { scroll-margin-top: 12px; }
+}
+
+/* --- Lignes de flux : 4 colonnes ne tiennent pas sous 520 px -------
+   On passe chaque ligne en deux rangées. Les suffixes (€, %/an) et le
+   select se libellent eux-mêmes : la rangée d'en-tête devient inutile. */
+@media (max-width: 520px) {
+  .flux-hd { display: none; }
+  .flux {
+    grid-template-columns: 1fr 1fr auto;
+    gap: 8px;
+    margin-bottom: 10px;
+  }
+  /* rangée 1 : montant | fréquence | supprimer
+     rangée 2 : augmentation sur toute la largeur */
+  .flux > :nth-child(1) { grid-area: 1 / 1 / 2 / 2; }
+  .flux > :nth-child(2) { grid-area: 1 / 2 / 2 / 3; }
+  .flux > :nth-child(3) { grid-area: 2 / 1 / 3 / 4; }
+  .flux > :nth-child(4) { grid-area: 1 / 3 / 2 / 4; }
+  .flux > :nth-child(3)::before {
+    content: "Augmentation";
+    /* flex + center : sans ça le libellé se colle en haut de la cellule
+       étirée, alors que la valeur reste centrée. */
+    display: flex; align-items: center;
+    padding-left: 10px; font-size: 12px; color: ${C.muted};
+    white-space: nowrap;
+  }
+  .flux:not(:last-of-type) {
+    padding-bottom: 10px;
+    border-bottom: 1px dashed ${C.line};
+  }
+  .flux-cell input { min-width: 2.5em; }
+}
+
+
+/* --- Barre de résultat collante ----------------------------------- */
+.sticky { display: none; }
+
+@media (max-width: 860px) {
+  .sticky {
+    position: fixed; left: 0; right: 0; bottom: 0; z-index: 50;
+    display: flex; align-items: center; gap: 14px;
+    width: 100%; border: 0; text-align: left; cursor: pointer;
+    font-family: inherit;
+    background: ${C.ink}; color: #EAF0ED;
+    box-shadow: 0 -6px 24px rgba(0, 0, 0, .22);
+    padding:
+      11px
+      max(16px, env(safe-area-inset-right))
+      calc(11px + env(safe-area-inset-bottom))
+      max(16px, env(safe-area-inset-left));
+  }
+  .sticky-i { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
+  .sticky-i em {
+    font-style: normal; font-size: 11px; opacity: .68;
+    letter-spacing: .04em; text-transform: uppercase;
+  }
+  .sticky-i b {
+    font-family: 'Space Grotesk', sans-serif; font-size: 17px; font-weight: 700;
+    font-variant-numeric: tabular-nums; white-space: nowrap;
+    overflow: hidden; text-overflow: ellipsis;
+  }
+  .sticky-i b.ko { color: #F0A58C; }
+  .sticky-go {
+    flex: 0 0 auto; width: 34px; height: 34px; border-radius: 50%;
+    display: flex; align-items: center; justify-content: center;
+    background: rgba(255, 255, 255, .12); font-size: 15px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * { animation: none !important; transition: none !important; }
 }
 `;
