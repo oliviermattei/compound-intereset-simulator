@@ -3,7 +3,23 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Compound Simulator</title>
+    <title>Simulateur de rente</title>
+    <meta
+      name="description"
+      content="Simulateur d'épargne et de rente : composez vos dépôts et vos retraits, franchissez le palier retraite, et visualisez l'évolution de votre capital."
+    />
+
+    <!-- PWA installable, sans service worker : aucune persistance, jamais de version figée -->
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <meta name="theme-color" content="#F2F5F3" />
+
+    <!-- iOS / iPadOS : « Sur l'écran d'accueil » en mode plein écran -->
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+    <meta name="apple-mobile-web-app-title" content="Rente" />
+    <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" />
+    <link rel="icon" href="/icons/icon-192.png" type="image/png" />
   </head>
   <body>
     <div id="root"></div>

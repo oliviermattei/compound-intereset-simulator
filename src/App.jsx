@@ -723,6 +723,12 @@ const css = `
 }
 @media (max-width: 860px) { .grid { grid-template-columns: 1fr; } }
 
+/* Un enfant de grid vaut par défaut min-width:auto (= min-content). Tout
+   contenu non rétrécissable (tableau en nowrap, SVG dimensionné) devient
+   alors un plancher que la piste 1fr ne peut plus franchir, et la page
+   déborde horizontalement sur mobile. */
+.panel, .results { min-width: 0; }
+
 .panel, .chart-card {
   background: ${C.card}; border: 1px solid ${C.line};
   border-radius: 16px; padding: 22px;
