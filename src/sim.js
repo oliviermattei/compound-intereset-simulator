@@ -145,7 +145,10 @@ export function runSim({
   }
 
   const pot = balance;
-  const ageRetraite = age + dureeEpargne;
+  // Le palier est l'âge de bascule, point. Le déduire de la durée d'épargne
+  // le faisait glisser à l'âge de fin quand la phase 2 était coupée, et la
+  // ligne du graphe se plantait à 90 ans au lieu de 62.
+  const ageRetraite = ageBascule;
   const retraitsParAn = [];
 
   // En euros d'aujourd'hui, le pot de bascule est une constante : c'est le
@@ -287,7 +290,24 @@ export function solveEquilibre(params) {
   const i = (params.inflation || 0) / 100;
   const cible = pot * Math.pow(1 + i, params.dureeRetraite);
 
-  const brut = solveMaxRetrait(params, cible, { arrondi: "brut" });
+  /* Mode € : un montant fixe en euros perd de la valeur chaque année. On
+     retirerait donc trop tôt et pas assez tard, et le capital creuserait au
+     milieu même avec des extrémités qui collent. Un équilibre RÉEL suppose un
+     retrait constant en POUVOIR D'ACHAT : le bouton indexe donc les montants
+     sur l'inflation en même temps qu'il les met à l'échelle.
+     En mode %, le retrait suit déjà le solde : rien à indexer. */
+  const paramsEq =
+    params.modeRetrait === "pct"
+      ? params
+      : {
+          ...params,
+          retraitsP2: params.retraitsP2.map((w) => ({
+            ...w,
+            augmentation: params.inflation || 0,
+          })),
+        };
+
+  const brut = solveMaxRetrait(paramsEq, cible, { arrondi: "brut" });
   if (!brut.ok) return { ...brut, cible };
 
   const ecart = (p) => Math.abs(runSim(p).finalBalance - cible);
@@ -306,16 +326,17 @@ export function solveEquilibre(params) {
   }
 
   // Mode € : les montants sont des euros entiers, même raisonnement.
-  const bas = scaleRetraits(params.retraitsP2, brut.scale);
-  const haut = params.retraitsP2.map((w, i) => ({ ...w, montant: bas[i].montant + 1 }));
+  const bas = scaleRetraits(paramsEq.retraitsP2, brut.scale);
+  const haut = paramsEq.retraitsP2.map((w, i) => ({ ...w, montant: bas[i].montant + 1 }));
   const retenus =
-    ecart({ ...params, retraitsP2: haut }) < ecart({ ...params, retraitsP2: bas })
+    ecart({ ...paramsEq, retraitsP2: haut }) < ecart({ ...paramsEq, retraitsP2: bas })
       ? haut
       : bas;
   return {
     ok: true,
     montants: retenus,
     retraitAn1: retraitAnnuel(retenus),
+    indexe: (params.inflation || 0) > 0,
     cible,
   };
 }

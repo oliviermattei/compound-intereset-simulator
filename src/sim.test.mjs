@@ -260,6 +260,42 @@ describe("solveEquilibre — équilibre RÉEL, inflation comprise", () => {
     assert.equal(e.reason, "impossible");
   });
 
+  it("mode € : indexe les retraits sur l'inflation, sinon le trajet creuse", () => {
+    const p = {
+      ...infl,
+      modeRetrait: "euro",
+      retraitsP2: [{ id: "w", montant: 500, freq: "mois", augmentation: 0 }],
+    };
+    const e = solveEquilibre(p);
+    assert.equal(e.ok, true);
+    // le bouton pose l'indexation en même temps que le montant
+    assert.equal(e.montants[0].augmentation, infl.inflation);
+
+    const s = runSim({ ...p, retraitsP2: e.montants });
+    const ret = s.points.filter((x) => x.phase === "ret");
+    // capital plat en réel, sur tout le trajet et pas seulement aux bornes
+    assert.ok(amplitude(ret.map((x) => x.balR)) < 0.01);
+    // et le retrait est constant en pouvoir d'achat
+    const r = ret.filter((x) => x.retraitAn > 0).map((x) => x.retraitAnR);
+    assert.ok(amplitude(r) < 0.01, `retraits réels non constants : ${amplitude(r)}`);
+  });
+
+  it("mode € sans indexation, le capital creuse au milieu malgré des bornes justes", () => {
+    const p = {
+      ...infl,
+      modeRetrait: "euro",
+      retraitsP2: [{ id: "w", montant: 500, freq: "mois", augmentation: 0 }],
+    };
+    const e = solveEquilibre(p);
+    // on force le montant trouvé SANS l'indexation : c'est l'ancien comportement
+    const sans = runSim({
+      ...p,
+      retraitsP2: e.montants.map((w) => ({ ...w, augmentation: 0 })),
+    });
+    const bal = sans.points.filter((x) => x.phase === "ret").map((x) => x.balR);
+    assert.ok(amplitude(bal) > 0.01, "le creux doit être visible sans indexation");
+  });
+
   it("mode € : met les montants saisis à l'échelle de l'équilibre réel", () => {
     const p = {
       ...infl,

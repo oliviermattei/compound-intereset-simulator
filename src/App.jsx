@@ -61,6 +61,12 @@ const eurShort = (n) => {
 
 const pct = (x) => x.toString().replace(".", ",");
 
+// « ×4,9 » se lit mieux que « 494 % » pour un rapport de cette taille.
+const mult = (n) =>
+  `×${(Math.round(n * 10) / 10).toString().replace(".", ",")}`;
+
+const ANNEE_COURANTE = new Date().getFullYear();
+
 /* ------------------------------------------------------------------ */
 /*  Rendements de référence                                            */
 /* ------------------------------------------------------------------ */
@@ -392,101 +398,110 @@ export default function App() {
       Fixe le retrait à <b>{equilibreLabel}</b> : le capital garde le même
       pouvoir d'achat du début à la fin de la retraite
       {infl > 0 && <>, malgré {pct(infl)} % d'inflation par an</>}.
+      {modeRetrait === "euro" && equilibre.indexe && (
+        <>
+          {" "}
+          Les montants sont indexés sur l'inflation : un montant fixe en euros
+          perdrait de la valeur chaque année, et le capital creuserait en milieu
+          de retraite.
+        </>
+      )}
     </>
   );
 
-  // --- Synthèse didactique (encart sombre) ---------------------------
-  // On raconte la simulation dans l'ordre où on se la pose : combien
-  // j'aurai, ce que j'en tire, ce qu'il en reste, ce que ça vaut vraiment.
+  // Année civile atteinte à un âge donné — un montant en 2072 parle plus
+  // qu'un montant « à 87 ans ».
+  const annee = (a) => ANNEE_COURANTE + Math.round(a - age);
+
+  // Formule le retrait selon le mode choisi, sans jamais parler de « % »
+  // quand l'utilisateur raisonne en euros, et inversement.
+  const retraitPhrase =
+    modeRetrait === "pct" ? (
+      <>
+        retirant <b>{pct(tauxRetrait)} %</b> du solde chaque année
+      </>
+    ) : revenuVariable ? (
+      <>
+        retirant <b>{eur(revenuDebut * 12)}</b> la première année, puis des
+        montants indexés
+      </>
+    ) : (
+      <>
+        retirant <b>{eur(revenuDebut * 12)}</b> par an
+      </>
+    );
+
+  const netInfl = (v) =>
+    infl > 0 ? <> (soit <b>{eur(v)}</b> net d'inflation)</> : null;
+
   const synthese = !phase2 ? (
     <>
       <p className="sy-l">
-        Sans phase de retraite, votre épargne continue de courir jusqu'à{" "}
-        <b>{AGE_FIN_SANS_RETRAITE} ans</b>.
-      </p>
-      <p className="sy-l">
-        Vous y arrivez avec <b>{eur(finalBalance)}</b>, dont{" "}
+        Votre capital final sera de <b>{eur(finalBalance)}</b>, dont{" "}
         <b>{eur(totalInterest)}</b> d'intérêts — soit{" "}
-        {Math.round((totalInterest / Math.max(totalContrib, 1)) * 100)} % de ce
-        que vous avez versé.
+        <b>{mult(totalInterest / Math.max(totalContrib, 1))}</b> ce que vous avez
+        versé.
       </p>
       {infl > 0 && (
         <p className="sy-l sy-note">
-          En pouvoir d'achat, ces {eur(finalBalance)} de vos{" "}
-          {AGE_FIN_SANS_RETRAITE} ans valent{" "}
-          <b>{eur(sim.finalBalanceR)}</b> d'aujourd'hui, après {pct(infl)} %
-          d'inflation par an.
+          En pouvoir d'achat, ces {eur(finalBalance)} de {annee(sim.dureeMaxAge)}{" "}
+          équivaudront à <b>{eur(sim.finalBalanceR)}</b> d'aujourd'hui, après{" "}
+          {pct(infl)} % d'inflation par an.
         </p>
       )}
     </>
   ) : (
     <>
       <p className="sy-l">
-        À <b>{ageRetraite} ans</b>, vous basculez avec <b>{eur(pot)}</b>.
-      </p>
-      <p className="sy-l">
-        Vous en retirez{" "}
-        <b>
-          {modeRetrait === "pct" ? `${pct(tauxRetrait)} %` : eur(revenuDebut * 12)}
-        </b>{" "}
-        par an, soit <b>{eur(revenuDebut)} par mois</b>
-        {revenuVariable && <> au début, {eur(revenuFin)} à la fin</>}.
+        En prenant votre retraite à <b>{ageRetraite} ans</b>, en{" "}
+        {annee(ageRetraite)}, vous partirez avec <b>{eur(pot)}</b>
+        {netInfl(sim.potR)}.
       </p>
 
+      {/* Le verdict se juge en pouvoir d'achat : comparer un montant de
+          départ et un montant 25 ans plus tard en euros courants n'a pas
+          de sens. */}
       {depletedAge ? (
         <p className="sy-l sy-ko">
-          Vous retirez plus que ce que le capital rapporte : il s'épuise vers{" "}
-          <b>{Math.floor(depletedAge)} ans</b>, avant les {sim.dureeMaxAge} ans
-          prévus.
+          Mais en {retraitPhrase}, vous prenez plus que ce que le capital rapporte :
+          il <b>s'épuisera vers {Math.floor(depletedAge)} ans</b>, en{" "}
+          {annee(depletedAge)}, soit {Math.round(sim.dureeMaxAge - depletedAge)}{" "}
+          ans avant la fin prévue. Il faudra réduire les retraits, ou partir plus
+          tard.
+        </p>
+      ) : stable ? (
+        <p className="sy-l sy-ok">
+          En {retraitPhrase}, vous ne consommez que ce que le capital rapporte
+          {infl > 0 && " au-delà de l'inflation"} : il gardera{" "}
+          <b>exactement sa valeur</b> du premier au dernier jour. C'est le point
+          d'équilibre.
+        </p>
+      ) : ecartFin > 0 ? (
+        <p className="sy-l sy-ok">
+          En {retraitPhrase}, vous prenez moins que ce que le capital rapporte :
+          il continuera de <b>s'enrichir</b>, de <b>{eur(ecartFin)}</b> de
+          pouvoir d'achat sur toute la retraite.
         </p>
       ) : (
         <p className="sy-l">
-          À {sim.dureeMaxAge} ans il reste <b>{eur(finalBalance)}</b>
-          {infl > 0 && (
-            <>
-              {" "}
-              — soit <b>{eur(sim.finalBalanceR)}</b> en euros d'aujourd'hui,
-              une fois retirées {pct(infl)} % d'inflation par an
-            </>
-          )}
-          .
+          En {retraitPhrase}, votre capital <b>s'érodera petit à petit</b> : vous
+          perdrez <b>{eur(-ecartFin)}</b> de pouvoir d'achat sur la retraite,
+          sans toutefois tout perdre.
         </p>
       )}
 
-      {/* Le verdict se lit en pouvoir d'achat : c'est la seule comparaison
-          honnête entre un montant de départ et un montant 25 ans plus tard. */}
-      {!depletedAge &&
-        (stable ? (
-          <p className="sy-l sy-ok">
-            <b>C'est le point d'équilibre.</b> Votre capital vaut à la fin
-            exactement ce qu'il valait à la bascule
-            {infl > 0 ? " en pouvoir d'achat" : ""} : vous ne consommez que ce
-            qu'il rapporte {infl > 0 ? "au-delà de l'inflation" : ""}.
-          </p>
-        ) : ecartFin > 0 ? (
-          <p className="sy-l sy-ok">
-            Vous retirez moins que ce que le capital rapporte
-            {infl > 0 ? " au-delà de l'inflation" : ""} : il s'enrichit de{" "}
-            <b>{eur(ecartFin)}</b> de pouvoir d'achat sur la retraite.
-          </p>
-        ) : (
-          <p className="sy-l">
-            Votre capital perd <b>{eur(-ecartFin)}</b> de pouvoir d'achat sur la
-            retraite
-            {infl > 0 && (
-              <>
-                . En euros il {finalBalance >= pot ? "monte" : "descend"}, mais
-                pas assez vite pour suivre l'inflation
-              </>
-            )}
-            . Il tient la distance, sans se maintenir.
-          </p>
-        ))}
+      {!depletedAge && (
+        <p className="sy-l">
+          En fin de simulation, à <b>{sim.dureeMaxAge} ans</b> en{" "}
+          {annee(sim.dureeMaxAge)}, il restera <b>{eur(finalBalance)}</b>
+          {netInfl(sim.finalBalanceR)}.
+        </p>
+      )}
 
       {infl > 0 && !depletedAge && (
         <p className="sy-l sy-note">
-          Ce que ça change au quotidien : en euros d'aujourd'hui, votre revenu
-          mensuel vaut <b>{eur(sim.revenuDebutR)}</b> au début
+          Votre train de vie : en euros d'aujourd'hui, vos retraits valent{" "}
+          <b>{eur(sim.revenuDebutR)}</b> par mois au début
           {Math.abs(sim.revenuFinR - sim.revenuDebutR) >= 1 && (
             <>
               {" "}
@@ -494,19 +509,20 @@ export default function App() {
             </>
           )}
           .{" "}
-          {Math.abs(sim.revenuFinR - sim.revenuDebutR) < Math.max(sim.revenuDebutR, 1) * 0.03
-            ? "Il monte en euros, mais juste assez pour compenser l'inflation : votre train de vie ne bouge pas."
+          {Math.abs(sim.revenuFinR - sim.revenuDebutR) <
+          Math.max(sim.revenuDebutR, 1) * 0.03
+            ? "Vos retraits montent en euros, mais juste assez pour compenser l'inflation : votre train de vie ne bouge pas."
             : sim.revenuFinR < sim.revenuDebutR
-              ? "Il perd du terrain sur l'inflation : votre train de vie se réduit avec le temps."
-              : "Il gagne du terrain sur l'inflation : votre train de vie s'améliore avec le temps."}
+              ? "Vos retraits perdent du terrain sur l'inflation : votre train de vie se réduira avec le temps."
+              : "Vos retraits gagnent du terrain sur l'inflation : votre train de vie s'améliorera avec le temps."}
         </p>
       )}
 
       {equilibre.ok && !stable && (
         <p className="sy-l sy-note">
-          Pour que le capital garde exactement sa valeur, il faudrait retirer{" "}
-          <b>{equilibreLabel}</b>
-          {infl > 0 && <> — c'est le bouton « retrait d'équilibre »</>}.
+          Pour que le capital garde exactement sa valeur jusqu'au bout, il
+          faudrait retirer <b>{equilibreLabel}</b> — c'est ce que règle le bouton
+          « retrait d'équilibre ».
         </p>
       )}
     </>
@@ -681,21 +697,20 @@ export default function App() {
               </Toggle>
             </div>
 
-            <Field
-              label="Âge de bascule retraite"
-              value={ageBascule}
-              onChange={setAgeBascule}
-              suffix="ans"
-            />
-
             {!phase2 ? (
               <p className="hint">
-                Sans phase de retraite, l'épargne continue de courir jusqu'à{" "}
-                {AGE_FIN_SANS_RETRAITE} ans. Le palier reste marqué sur le
-                graphe, mais il ne déclenche aucun retrait.
+                L'épargne court jusqu'à {AGE_FIN_SANS_RETRAITE} ans. Le palier
+                reste marqué à {ageBascule} ans sur le graphe, sans déclencher
+                de retrait.
               </p>
             ) : (
               <>
+                <Field
+                  label="Âge de bascule retraite"
+                  value={ageBascule}
+                  onChange={setAgeBascule}
+                  suffix="ans"
+                />
                 <RateField
                   label="Rendement pendant la retraite"
                   value={tauxRendRetraite}
@@ -912,11 +927,14 @@ export default function App() {
             <div className="chart-card">
               <div className="chart-head">
                 <span>
-                  <i style={{ background: C.gold }} /> Retraits par an
+                  <i style={{ background: C.gold }} /> Retiré
                 </span>
-                <span className="ch-note">
-                  {vueReelle ? "en euros d'aujourd'hui" : "en euros courants"}
-                </span>
+                {infl > 0 && (
+                  <span>
+                    <i className="dash" style={{ background: C.growth }} /> En
+                    euros d'aujourd'hui
+                  </span>
+                )}
               </div>
               <div className="chart-box chart-box-sm">
                 <ResponsiveContainer>
@@ -947,23 +965,38 @@ export default function App() {
                       axisLine={false}
                       width={54}
                     />
-                    <Tooltip content={<RetraitTip vueReelle={vueReelle} />} />
+                    <Tooltip content={<RetraitTip infl={infl} />} />
+                    {/* Deux courbes plutôt qu'une bascule : l'écart entre le
+                        montant retiré et sa valeur réelle EST l'inflation.
+                        Le montrer vaut mieux que le faire deviner. */}
                     <Area
                       type="monotone"
-                      dataKey={kRet}
-                      name="Retraits"
+                      dataKey="retraitAn"
+                      name="Retiré"
                       stroke={C.gold}
                       strokeWidth={2}
                       fill="url(#gRet)"
                       dot={false}
                     />
+                    {infl > 0 && (
+                      <Area
+                        type="monotone"
+                        dataKey="retraitAnR"
+                        name="En euros d'aujourd'hui"
+                        stroke={C.growth}
+                        strokeWidth={2}
+                        strokeDasharray="5 4"
+                        fill="none"
+                        dot={false}
+                      />
+                    )}
                   </AreaChart>
                 </ResponsiveContainer>
               </div>
               <p className="hint">
                 Total retiré sur la simulation : <b>{eur(sim.totalRetraits)}</b>.
-                {vueReelle &&
-                  " Déflaté, on voit ce que ces retraits achètent vraiment au fil du temps."}
+                {infl > 0 &&
+                  " L'écart entre les deux courbes est l'inflation : à montant égal, un retrait achète moins chaque année."}
               </p>
             </div>
           )}
@@ -1160,9 +1193,10 @@ function DetailTable({ annees, ouvertes, onToggle, onToggleAll, toutOuvert }) {
   );
 }
 
-function RetraitTip({ active, payload, label, vueReelle }) {
+function RetraitTip({ active, payload, label, infl }) {
   if (!active || !payload || !payload.length) return null;
-  const an = payload[0].value || 0;
+  const an = payload.find((x) => x.dataKey === "retraitAn")?.value || 0;
+  const anR = payload.find((x) => x.dataKey === "retraitAnR")?.value;
   return (
     <div className="tip">
       <div className="tip-age">{Math.round(label)} ans</div>
@@ -1171,7 +1205,14 @@ function RetraitTip({ active, payload, label, vueReelle }) {
         <span>soit par mois</span>
         <b>{eur(an / 12)}</b>
       </div>
-      {vueReelle && <div className="tip-age">en euros d'aujourd'hui</div>}
+      {infl > 0 && anR != null && (
+        <div className="tip-row">
+          <span>
+            <i style={{ background: C.growth }} /> d'aujourd'hui
+          </span>
+          <b>{eur(anR)}</b>
+        </div>
+      )}
     </div>
   );
 }
@@ -1378,6 +1419,7 @@ const css = `
 }
 .chart-head span { display: flex; align-items: center; gap: 6px; }
 .chart-head i { width: 10px; height: 10px; border-radius: 3px; }
+.chart-head i.dash { height: 3px; border-radius: 2px; }
 
 .tip {
   background: ${C.ink}; color: #fff; border-radius: 10px; padding: 10px 12px;
