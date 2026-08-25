@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
+  AGE_FIN_SANS_RETRAITE,
   groupYears,
   retraitAnnuel,
   runSim,
   scaleRetraits,
+  solveEquilibre,
   solveMaxRetrait,
 } from "./sim.js";
 
@@ -167,5 +169,109 @@ describe("solveMaxRetrait, mode €", () => {
       ok: false,
       reason: "nobase",
     });
+  });
+});
+
+
+describe("phase 2 désactivée", () => {
+  const sans = { ...base, phase2: false };
+
+  it("déroule l'épargne jusqu'à l'âge de fin au lieu de s'arrêter à la bascule", () => {
+    const s = runSim(sans);
+    assert.equal(s.dureeMaxAge, AGE_FIN_SANS_RETRAITE);
+    assert.equal(s.points.at(-1).x, AGE_FIN_SANS_RETRAITE);
+  });
+
+  it("ne produit aucun retrait ni aucun point de retraite", () => {
+    const s = runSim(sans);
+    assert.equal(s.totalRetraits, 0);
+    assert.equal(s.points.some((p) => p.phase === "ret"), false);
+  });
+
+  it("capitalise plus longtemps, donc finit au-dessus du pot de bascule", () => {
+    assert.ok(runSim(sans).finalBalance > runSim(base).pot);
+  });
+});
+
+describe("inflation — euros d'aujourd'hui", () => {
+  it("sans inflation, réel et nominal coïncident", () => {
+    const s = runSim({ ...base, inflation: 0 });
+    for (const p of s.points) assert.equal(p.balR, p.bal);
+  });
+
+  it("déflate selon l'ancienneté du point, dès la phase d'accumulation", () => {
+    const i = 2;
+    const s = runSim({ ...base, inflation: i });
+    for (const p of s.points) {
+      const attendu = p.bal * Math.pow(1 + i / 100, -(p.x - base.age));
+      assert.ok(Math.abs(p.balR - attendu) < 1e-6);
+    }
+    // un point d'accumulation est bien touché : ce n'est pas réservé à la retraite
+    const acc = s.points.find((p) => p.phase === "acc" && p.x > base.age);
+    assert.ok(acc.balR < acc.bal);
+  });
+
+  it("n'a aucun effet sur les montants nominaux simulés", () => {
+    assert.equal(runSim({ ...base, inflation: 7 }).pot, runSim({ ...base, inflation: 0 }).pot);
+  });
+});
+
+describe("solveEquilibre", () => {
+  it("mode % : le solde de fin retrouve celui de la bascule", () => {
+    const e = solveEquilibre(base);
+    assert.equal(e.ok, true);
+    const s = runSim({ ...base, tauxRetrait: e.taux });
+    // à 0,5 % près : le curseur avance par crans de 0,1 point
+    assert.ok(Math.abs(s.finalBalance - s.pot) / s.pot < 0.005);
+  });
+
+  it("mode % : la courbe du capital est plate, sans creux ni bosse", () => {
+    const e = solveEquilibre(base);
+    const bal = runSim({ ...base, tauxRetrait: e.taux }).points
+      .filter((p) => p.phase === "ret")
+      .map((p) => p.bal);
+    const amplitude = (Math.max(...bal) - Math.min(...bal)) / Math.max(...bal);
+    assert.ok(amplitude < 0.01, `amplitude ${amplitude}`);
+  });
+
+  it("le retrait d'équilibre suit le rendement servi", () => {
+    for (const r of [3, 5, 7]) {
+      const e = solveEquilibre({ ...base, tauxRendRetraite: r });
+      assert.ok(Math.abs(e.taux - r) <= 0.15, `rendement ${r} -> retrait ${e.taux}`);
+    }
+  });
+
+  it("mode € : met les montants saisis à l'échelle de l'équilibre", () => {
+    const p = {
+      ...base,
+      modeRetrait: "euro",
+      retraitsP2: [{ id: "w", montant: 2000, freq: "an", augmentation: 0 }],
+    };
+    const e = solveEquilibre(p);
+    assert.equal(e.ok, true);
+    const s = runSim({ ...p, retraitsP2: e.montants });
+    assert.ok(Math.abs(s.finalBalance - s.pot) / s.pot < 0.005);
+  });
+
+  it("refuse quand la phase 2 est désactivée", () => {
+    assert.deepEqual(solveEquilibre({ ...base, phase2: false }), {
+      ok: false,
+      reason: "nophase2",
+    });
+  });
+});
+
+describe("retraits par année", () => {
+  it("chaque point de retraite porte le total retiré dans l'année", () => {
+    const s = runSim(base);
+    const pts = s.points.filter((p) => p.phase === "ret" && p.retraitAn > 0);
+    assert.ok(pts.length > 0);
+    const totalPoints = pts.reduce((a, p) => a + p.retraitAn, 0);
+    assert.ok(Math.abs(totalPoints - s.totalRetraits) / s.totalRetraits < 0.02);
+  });
+
+  it("totalRetraits vaut zéro quand personne ne retire rien", () => {
+    const s = runSim({ ...base, modeRetrait: "euro", retraitsP2: [] });
+    assert.equal(s.totalRetraits, 0);
   });
 });

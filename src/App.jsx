@@ -1,10 +1,10 @@
 import React, { useState, useMemo, useEffect } from "react";
 import {
+  AGE_FIN_SANS_RETRAITE,
   MAX_TAUX_RETRAIT,
   groupYears,
   runSim,
-  scaleRetraits,
-  solveMaxRetrait,
+  solveEquilibre,
 } from "./sim.js";
 import {
   AreaChart,
@@ -61,6 +61,27 @@ const eurShort = (n) => {
 
 const pct = (x) => x.toString().replace(".", ",");
 
+/* ------------------------------------------------------------------ */
+/*  Rendements de référence                                            */
+/* ------------------------------------------------------------------ */
+/* Tous NOMINAUX (avant inflation), dividendes réinvestis. L'inflation est
+   traitée à part, comme un point de vue sur les montants — la retrancher ici
+   la compterait deux fois. */
+
+// Phase d'accumulation : indices actions larges, moyennes de très long terme.
+const PRESETS_ACC = [
+  { id: "sp500", label: "S&P 500", taux: 10, aide: "≈ 10 %/an sur près d'un siècle" },
+  { id: "world", label: "World", taux: 8, aide: "MSCI World, ≈ 7 à 9 %/an" },
+  { id: "cac", label: "CAC 40", taux: 9, aide: "CAC 40 GR, ≈ 8,96 %/an depuis 1987" },
+];
+
+// Phase de retraite : les deux véhicules par lesquels on réduit le risque une
+// fois la rente entamée. On accepte moins de rendement contre moins de à-coups.
+const PRESETS_RET = [
+  { id: "fonds-euros", label: "Fonds €", taux: 2.6, aide: "Fonds euros, ≈ 2,6 %/an, capital garanti" },
+  { id: "prudent", label: "Prudent", taux: 4.5, aide: "≈ 30 % actions / 70 % obligations" },
+];
+
 
 /* ------------------------------------------------------------------ */
 /*  Champs                                                             */
@@ -84,13 +105,33 @@ function Field({ label, value, onChange, suffix, min = 0, step = 1 }) {
   );
 }
 
-function RateField({ label, value, onChange, max = 15 }) {
+function RateField({ label, value, onChange, max = 15, presets, extra }) {
   return (
-    <label className="fld">
+    <div className="fld">
       <span className="fld-l">
         {label}
         <b>{pct(value)} %</b>
       </span>
+      {(presets || extra) && (
+        <div className="presets">
+          {presets && (
+            <div className="preset-row">
+              {presets.map((p) => (
+                <button
+                  key={p.id}
+                  type="button"
+                  title={p.aide}
+                  className={Math.abs(value - p.taux) < 0.05 ? "on" : ""}
+                  onClick={() => onChange(p.taux)}
+                >
+                  {p.label}
+                </button>
+              ))}
+            </div>
+          )}
+          {extra}
+        </div>
+      )}
       <input
         className="rng"
         type="range"
@@ -100,7 +141,37 @@ function RateField({ label, value, onChange, max = 15 }) {
         value={value}
         onChange={(e) => onChange(Number(e.target.value))}
       />
-    </label>
+    </div>
+  );
+}
+
+/* Interrupteur compact, utilisé pour l'inflation et la phase 2. */
+function Toggle({ on, onChange, children, title }) {
+  return (
+    <button
+      type="button"
+      className={`tgl ${on ? "on" : ""}`}
+      onClick={() => onChange(!on)}
+      aria-pressed={on}
+      title={title}
+    >
+      <span className="tgl-dot" />
+      {children}
+    </button>
+  );
+}
+
+/* Bloc repliable — sert à sortir les réglages de second rang du flux
+   principal sans les cacher tout à fait. */
+function Avance({ ouvert, onToggle, children }) {
+  return (
+    <div className={`adv ${ouvert ? "open" : ""}`}>
+      <button type="button" className="adv-h" onClick={onToggle} aria-expanded={ouvert}>
+        <span className="adv-c" aria-hidden="true">{ouvert ? "\u25be" : "\u25b8"}</span>
+        Avancé
+      </button>
+      {ouvert && <div className="adv-b">{children}</div>}
+    </div>
   );
 }
 
@@ -197,18 +268,29 @@ export default function App() {
   // Phase 2 — retraite
   const [ageBascule, setAgeBascule] = useState(62);
   const [tauxRendRetraite, setTauxRendRetraite] = useState(3.5);
-  const [dureeRetraite, setDureeRetraite] = useState(30);
+  // 25 ans : une bascule à 62 ans mène alors à 87 ans.
+  const [dureeRetraite, setDureeRetraite] = useState(25);
   const [modeRetrait, setModeRetrait] = useState("pct"); // pct | euro
   const [tauxRetrait, setTauxRetrait] = useState(4);
   const [retraitsP2, setRetraitsP2] = useState([
     { id: uid(), montant: 2000, freq: "an", augmentation: 0 },
   ]);
-  // Sert de cible au bouton « retrait max » : préserver le capital en pouvoir
-  // d'achat, pas seulement en euros courants.
+  // L'inflation n'est pas une phase : c'est un point de vue sur les montants,
+  // actif sur TOUTE la timeline, accumulation comprise. Activée par défaut.
+  const [inflationActive, setInflationActive] = useState(true);
   const [inflation, setInflation] = useState(2);
+
+  // La phase 2 est facultative : sans elle, l'épargne court jusqu'à 90 ans.
+  const [phase2, setPhase2] = useState(true);
 
   // Années dépliées dans le tableau de détail (index d'année)
   const [ouvertes, setOuvertes] = useState(() => new Set());
+  // Réglages de second rang, repliés par défaut
+  const [avanceOuvert, setAvanceOuvert] = useState(false);
+  // Tiroir de réglages sur mobile
+  const [menuOuvert, setMenuOuvert] = useState(false);
+  // Lire le graphe en euros d'aujourd'hui plutôt qu'en euros courants
+  const [vueReelle, setVueReelle] = useState(false);
 
   const params = useMemo(
     () => ({
@@ -224,6 +306,8 @@ export default function App() {
       modeRetrait,
       tauxRetrait,
       retraitsP2,
+      phase2,
+      inflation: inflationActive ? inflation : 0,
     }),
     [
       age,
@@ -238,6 +322,9 @@ export default function App() {
       modeRetrait,
       tauxRetrait,
       retraitsP2,
+      phase2,
+      inflationActive,
+      inflation,
     ]
   );
 
@@ -257,50 +344,172 @@ export default function App() {
   } = sim;
 
   const revenuVariable = Math.abs(revenuDebut - revenuFin) >= 1;
+  const infl = inflationActive ? inflation : 0;
 
-  // Capital de bascule réévalué de l'inflation : ce que le pot doit valoir en
-  // fin de retraite pour n'avoir rien perdu en pouvoir d'achat.
-  const cibleCapital = pot * Math.pow(1 + inflation / 100, dureeRetraite);
-  const capitalPreserve = !depletedAge && finalBalance >= cibleCapital - 1;
+  // Retrait d'équilibre : celui qui laisse le capital exactement là où il
+  // était à la bascule. La courbe devient horizontale — on ne consomme que
+  // ce que le rendement produit.
+  const equilibre = useMemo(() => solveEquilibre(params), [params]);
 
-  const maxRetrait = useMemo(() => {
-    if (!(pot > 0) || dureeRetraite <= 0) return { ok: false, reason: "nopot" };
-    return solveMaxRetrait(params, cibleCapital);
-  }, [params, pot, dureeRetraite, cibleCapital]);
-
-  const appliquerMax = () => {
-    if (!maxRetrait.ok) return;
-    if (modeRetrait === "pct") setTauxRetrait(maxRetrait.taux);
-    else setRetraitsP2(scaleRetraits(retraitsP2, maxRetrait.scale));
+  const appliquerEquilibre = () => {
+    if (!equilibre.ok) return;
+    if (modeRetrait === "pct") setTauxRetrait(equilibre.taux);
+    else setRetraitsP2(equilibre.montants);
   };
 
-  const maxHint = !maxRetrait.ok ? (
-    maxRetrait.reason === "impossible" ? (
-      <>
-        Hors d'atteinte : même sans aucun retrait, un rendement de{" "}
-        {pct(tauxRendRetraite)} % ne suit pas une inflation de {pct(inflation)} %.
-      </>
-    ) : maxRetrait.reason === "nobase" ? (
-      <>
-        Ajoutez d'abord un retrait : le bouton met vos montants à l'échelle, il
-        n'en invente pas.
-      </>
-    ) : (
-      <>Aucun capital à la bascule : rien à régler.</>
-    )
+  // Le capital tient-il sa valeur en euros courants ?
+  const ecartFin = finalBalance - pot;
+  const stable = !depletedAge && phase2 && Math.abs(ecartFin) / Math.max(pot, 1) < 0.02;
+
+  const equilibreLabel = !equilibre.ok
+    ? null
+    : modeRetrait === "pct"
+      ? `${pct(equilibre.taux)} %/an`
+      : `${eur(equilibre.retraitAn1)}/an`;
+
+  const equilibreAide = !equilibre.ok
+    ? equilibre.reason === "nophase2"
+      ? "Activez la phase retraite pour régler un retrait."
+      : equilibre.reason === "nobase"
+        ? "Ajoutez d'abord un retrait : le bouton met vos montants à l'échelle, il n'en invente pas."
+        : equilibre.reason === "impossible"
+          ? "Hors d'atteinte avec ce rendement."
+          : "Aucun capital à la bascule : rien à régler."
+    : `Fixe le retrait à ${equilibreLabel} : le capital finit là où il a commencé.`;
+
+  // --- Synthèse didactique (encart sombre) ---------------------------
+  // On raconte la simulation dans l'ordre où on se la pose : combien
+  // j'aurai, ce que j'en tire, ce qu'il en reste, ce que ça vaut vraiment.
+  const synthese = !phase2 ? (
+    <>
+      <p className="sy-l">
+        Sans phase de retraite, votre épargne continue de courir jusqu'à{" "}
+        <b>{AGE_FIN_SANS_RETRAITE} ans</b>.
+      </p>
+      <p className="sy-l">
+        Vous y arrivez avec <b>{eur(finalBalance)}</b>, dont{" "}
+        <b>{eur(totalInterest)}</b> d'intérêts — soit{" "}
+        {Math.round((totalInterest / Math.max(totalContrib, 1)) * 100)} % de ce
+        que vous avez versé.
+      </p>
+      {infl > 0 && (
+        <p className="sy-l sy-note">
+          En pouvoir d'achat, ces {eur(finalBalance)} de vos{" "}
+          {AGE_FIN_SANS_RETRAITE} ans valent{" "}
+          <b>{eur(sim.finalBalanceR)}</b> d'aujourd'hui, après {pct(infl)} %
+          d'inflation par an.
+        </p>
+      )}
+    </>
   ) : (
     <>
-      Maximum :{" "}
-      <b>
-        {modeRetrait === "pct"
-          ? `${pct(maxRetrait.taux)} %/an`
-          : `${eur(maxRetrait.retraitAn1)}/an la 1re année`}
-      </b>
-      {maxRetrait.clamped && " (plafond du curseur)"} — de quoi laisser{" "}
-      {eur(cibleCapital)} à {sim.dureeMaxAge} ans, soit les {eur(pot)}{" "}
-      d'aujourd'hui après {pct(inflation)} % d'inflation par an.
+      <p className="sy-l">
+        À <b>{ageRetraite} ans</b>, vous basculez avec <b>{eur(pot)}</b>.
+      </p>
+      <p className="sy-l">
+        Vous en retirez{" "}
+        <b>
+          {modeRetrait === "pct" ? `${pct(tauxRetrait)} %` : eur(revenuDebut * 12)}
+        </b>{" "}
+        par an, soit <b>{eur(revenuDebut)} par mois</b>
+        {revenuVariable && <> au début, {eur(revenuFin)} à la fin</>}.
+      </p>
+
+      {depletedAge ? (
+        <p className="sy-l sy-ko">
+          Vous retirez plus que ce que le capital rapporte : il s'épuise vers{" "}
+          <b>{Math.floor(depletedAge)} ans</b>, avant les {sim.dureeMaxAge} ans
+          prévus.
+        </p>
+      ) : stable ? (
+        <p className="sy-l sy-ok">
+          Vous ne consommez que ce que le capital rapporte : il reste stable, à{" "}
+          <b>{eur(finalBalance)}</b> à {sim.dureeMaxAge} ans. C'est le point
+          d'équilibre.
+        </p>
+      ) : ecartFin > 0 ? (
+        <p className="sy-l sy-ok">
+          Vous retirez moins que ce que le capital rapporte : il continue de
+          grossir et atteint <b>{eur(finalBalance)}</b> à {sim.dureeMaxAge} ans,
+          soit {eur(ecartFin)} de plus qu'à la bascule.
+        </p>
+      ) : (
+        <p className="sy-l">
+          Vous entamez le capital : il descend à <b>{eur(finalBalance)}</b> à{" "}
+          {sim.dureeMaxAge} ans, soit {eur(-ecartFin)} de moins qu'à la bascule.
+          Il tient la distance, mais ne se reconstitue pas.
+        </p>
+      )}
+
+      {infl > 0 && !depletedAge && (
+        <p className="sy-l sy-note">
+          Attention au pouvoir d'achat : avec {pct(infl)} % d'inflation par an,
+          ces {eur(finalBalance)} de vos {sim.dureeMaxAge} ans ne valent que{" "}
+          <b>{eur(sim.finalBalanceR)}</b> d'aujourd'hui, et votre revenu de{" "}
+          {eur(revenuDebut)}/mois en vaut <b>{eur(revenuDebut * sim.deflateurFin)}</b>{" "}
+          en fin de parcours. Un capital stable en euros s'érode quand même.
+        </p>
+      )}
+
+      {equilibre.ok && !stable && (
+        <p className="sy-l sy-note">
+          Pour un capital parfaitement stable, il faudrait retirer{" "}
+          <b>{equilibreLabel}</b>.
+        </p>
+      )}
     </>
   );
+
+  // Les quatre chiffres clés, décrits une seule fois : les tuiles du desktop
+  // et le bandeau mobile rendent la même liste.
+  const tuiles = [
+    {
+      k: "capital",
+      color: depletedAge ? C.danger : C.growth,
+      label: phase2 ? "Capital · début → fin" : "Capital final",
+      value: phase2 ? `${eur(pot)} → ${eur(finalBalance)}` : eur(finalBalance),
+      debut: phase2 ? eurShort(pot) : null,
+      fin: eurShort(finalBalance),
+      sub: depletedAge
+        ? `${ageRetraite} ans → épuisé à ${Math.floor(depletedAge)} ans`
+        : `${phase2 ? ageRetraite : age} ans → ${sim.dureeMaxAge} ans`,
+    },
+    {
+      k: "retraits",
+      color: C.gold,
+      label: "Retraits · par mois",
+      value: revenuVariable
+        ? `${eur(revenuDebut)} → ${eur(revenuFin)}`
+        : eur(revenuDebut),
+      debut: revenuVariable ? eur(revenuDebut) : null,
+      fin: eur(revenuVariable ? revenuFin : revenuDebut),
+      sub: revenuVariable ? "début → fin de retraite" : "moyenne mensuelle",
+    },
+    {
+      k: "verse",
+      color: C.ink,
+      label: "Total versé",
+      value: eur(totalContrib),
+      debut: null,
+      fin: eurShort(totalContrib),
+      sub: "capital + dépôts − retraits",
+    },
+    {
+      k: "interets",
+      color: C.growth,
+      label: "Intérêts générés",
+      value: eur(totalInterest),
+      debut: null,
+      fin: eurShort(totalInterest),
+      sub: `soit ${Math.round((totalInterest / Math.max(totalContrib, 1)) * 100)} % du versé`,
+    },
+  ];
+
+  // Le graphe lit soit les séries nominales, soit leurs équivalents déflatés.
+  const kCap = vueReelle ? "capitalR" : "capital";
+  const kInt = vueReelle ? "interetsR" : "interets";
+  const kRet = vueReelle ? "retraitAnR" : "retraitAn";
+  const vueReelleDispo = infl > 0;
 
   const toutOuvert = annees.length > 0 && ouvertes.size === annees.length;
   const basculerAnnee = (yi) =>
@@ -312,22 +521,6 @@ export default function App() {
     });
   const basculerTout = () =>
     setOuvertes(toutOuvert ? new Set() : new Set(annees.map((y) => y.yearIdx)));
-
-  const synthese = depletedAge ? (
-    <>
-      À <b>{ageRetraite} ans</b> vous disposez de <b>{eur(pot)}</b>. Vos retraits
-      représentent <b>{eur(revenuDebut)}/mois</b>, mais le capital s'épuise vers{" "}
-      <b style={{ color: C.danger }}>{Math.floor(depletedAge)} ans</b>.
-    </>
-  ) : (
-    <>
-      À <b>{ageRetraite} ans</b> vous disposez de <b>{eur(pot)}</b>. Vos retraits
-      représentent <b>{eur(revenuDebut)}/mois</b>
-      {revenuVariable && <> (→ {eur(revenuFin)} en fin)</>} et il reste{" "}
-      <b style={{ color: C.growth }}>{eur(finalBalance)}</b> à {sim.dureeMaxAge}{" "}
-      ans.
-    </>
-  );
 
   return (
     <div className="wrap">
@@ -342,190 +535,215 @@ export default function App() {
         </p>
       </header>
 
+      {menuOuvert && (
+        <div className="scrim" onClick={() => setMenuOuvert(false)} aria-hidden="true" />
+      )}
+
       <div className="grid">
         {/* -------- Réglages -------- */}
-        <section className="panel">
-          <div className="phase-tag" style={{ color: C.growth }}>
-            <span className="dot" style={{ background: C.growth }} /> Phase 1 —
-            Épargne
+        <div className={`settings ${menuOuvert ? "open" : ""}`} id="reglages">
+          <div className="drawer-hd">
+            <span>Réglages</span>
+            <button onClick={() => setMenuOuvert(false)} aria-label="Fermer les réglages">
+              &#10005;
+            </button>
           </div>
-          <Field label="Âge actuel" value={age} onChange={setAge} suffix="ans" />
-          <Field
-            label="Capital de départ"
-            value={capital}
-            onChange={setCapital}
-            suffix="€"
-            step={1000}
-          />
-
-          <div className="group">
-            <div className="sub-l">Dépôts</div>
-            <FluxList
-              items={depots}
-              setItems={setDepots}
-              addLabel="Ajouter un dépôt"
-            />
-          </div>
-
-          <div className="group">
-            <div className="sub-l">Retraits (pendant l'épargne)</div>
-            <FluxList
-              items={retraitsP1}
-              setItems={setRetraitsP1}
-              addLabel="Ajouter un retrait"
-            />
-          </div>
-
-          <RateField
-            label="Rendement annuel"
-            value={tauxEpargne}
-            onChange={setTauxEpargne}
-            max={26}
-          />
-          <div className="fld">
-            <span className="fld-l">Capitalisation des intérêts</span>
-            <div className="seg">
-              {[
-                ["jour", "Jour"],
-                ["mois", "Mois"],
-                ["an", "Année"],
-              ].map(([v, l]) => (
-                <button
-                  key={v}
-                  className={compound === v ? "on" : ""}
-                  onClick={() => setCompound(v)}
-                >
-                  {l}
-                </button>
-              ))}
+          {/* ---- Phase 1 : épargne ---- */}
+          <section className="panel">
+            <div className="phase-tag" style={{ color: C.growth }}>
+              <span className="dot" style={{ background: C.growth }} /> Phase 1 —
+              Épargne
             </div>
-          </div>
 
-          <div className="sep" />
+            <Field label="Âge actuel" value={age} onChange={setAge} suffix="ans" />
+            <Field
+              label="Capital de départ"
+              value={capital}
+              onChange={setCapital}
+              suffix="€"
+              step={1000}
+            />
 
-          <div className="phase-tag" style={{ color: C.gold }}>
-            <span className="dot" style={{ background: C.gold }} /> Phase 2 —
-            Palier retraite
-          </div>
-          <Field
-            label="Âge de bascule retraite"
-            value={ageBascule}
-            onChange={setAgeBascule}
-            suffix="ans"
-          />
-          <RateField
-            label="Rendement pendant la retraite"
-            value={tauxRendRetraite}
-            onChange={setTauxRendRetraite}
-            max={26}
-          />
-          <Field
-            label="Durée de la retraite"
-            value={dureeRetraite}
-            onChange={setDureeRetraite}
-            suffix="ans"
-          />
-          <RateField
-            label="Inflation"
-            value={inflation}
-            onChange={setInflation}
-            max={10}
-          />
-
-          <div className="group">
-            <div className="sub-l">Retraits</div>
-            <div className="seg" style={{ marginBottom: 12 }}>
-              <button
-                className={modeRetrait === "pct" ? "on" : ""}
-                onClick={() => setModeRetrait("pct")}
-              >
-                % du solde
-              </button>
-              <button
-                className={modeRetrait === "euro" ? "on" : ""}
-                onClick={() => setModeRetrait("euro")}
-              >
-                Montants €
-              </button>
+            <div className="group">
+              <div className="sub-l">Dépôts</div>
+              <FluxList
+                items={depots}
+                setItems={setDepots}
+                addLabel="Ajouter un dépôt"
+              />
             </div>
-            {modeRetrait === "pct" ? (
+
+            <RateField
+              label="Rendement annuel"
+              value={tauxEpargne}
+              onChange={setTauxEpargne}
+              max={26}
+              presets={PRESETS_ACC}
+            />
+
+            <Avance
+              ouvert={avanceOuvert}
+              onToggle={() => setAvanceOuvert((v) => !v)}
+            >
+              <div className="fld">
+                <span className="fld-l">Capitalisation des intérêts</span>
+                <div className="seg">
+                  {[
+                    ["jour", "Jour"],
+                    ["mois", "Mois"],
+                    ["an", "Année"],
+                  ].map(([v, l]) => (
+                    <button
+                      key={v}
+                      className={compound === v ? "on" : ""}
+                      onClick={() => setCompound(v)}
+                    >
+                      {l}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="group">
+                <div className="sub-l">Retraits pendant l'épargne</div>
+                <FluxList
+                  items={retraitsP1}
+                  setItems={setRetraitsP1}
+                  addLabel="Ajouter un retrait"
+                />
+              </div>
+            </Avance>
+          </section>
+
+          {/* ---- Phase 2 : retraite ---- */}
+          <section className={`panel ${phase2 ? "" : "off"}`}>
+            <div className="phase-tag" style={{ color: C.gold }}>
+              <span className="dot" style={{ background: C.gold }} /> Phase 2 —
+              Palier retraite
+              <Toggle
+                on={phase2}
+                onChange={setPhase2}
+                title="Sans phase 2, l'épargne court jusqu'à 90 ans"
+              >
+                {phase2 ? "Activée" : "Désactivée"}
+              </Toggle>
+            </div>
+
+            <Field
+              label="Âge de bascule retraite"
+              value={ageBascule}
+              onChange={setAgeBascule}
+              suffix="ans"
+            />
+
+            {!phase2 ? (
+              <p className="hint">
+                Sans phase de retraite, l'épargne continue de courir jusqu'à{" "}
+                {AGE_FIN_SANS_RETRAITE} ans. Le palier reste marqué sur le
+                graphe, mais il ne déclenche aucun retrait.
+              </p>
+            ) : (
               <>
                 <RateField
-                  label="Retrait annuel"
-                  value={tauxRetrait}
-                  onChange={setTauxRetrait}
-                  max={MAX_TAUX_RETRAIT}
+                  label="Rendement pendant la retraite"
+                  value={tauxRendRetraite}
+                  onChange={setTauxRendRetraite}
+                  max={26}
+                  presets={PRESETS_RET}
+                />
+                <Field
+                  label="Durée de la retraite"
+                  value={dureeRetraite}
+                  onChange={setDureeRetraite}
+                  suffix="ans"
+                />
+
+                <div className="group">
+                  <div className="sub-l">Retraits</div>
+                  <div className="seg" style={{ marginBottom: 12 }}>
+                    <button
+                      className={modeRetrait === "pct" ? "on" : ""}
+                      onClick={() => setModeRetrait("pct")}
+                    >
+                      % du solde
+                    </button>
+                    <button
+                      className={modeRetrait === "euro" ? "on" : ""}
+                      onClick={() => setModeRetrait("euro")}
+                    >
+                      Montants €
+                    </button>
+                  </div>
+
+                  {modeRetrait === "pct" ? (
+                    <RateField
+                      label="Retrait annuel"
+                      value={tauxRetrait}
+                      onChange={setTauxRetrait}
+                      max={MAX_TAUX_RETRAIT}
+                    />
+                  ) : (
+                    <FluxList
+                      items={retraitsP2}
+                      setItems={setRetraitsP2}
+                      addLabel="Ajouter un retrait"
+                    />
+                  )}
+
+                  <button
+                    className="maxbtn"
+                    onClick={appliquerEquilibre}
+                    disabled={!equilibre.ok}
+                    title={equilibreAide}
+                  >
+                    Régler au retrait d'équilibre
+                  </button>
+                  <p className="hint">{equilibreAide}</p>
+                </div>
+              </>
+            )}
+          </section>
+
+          {/* ---- Inflation : transversale aux deux phases ---- */}
+          <section className="panel">
+            <div className="phase-tag" style={{ color: C.muted }}>
+              <span className="dot" style={{ background: C.muted }} /> Inflation
+              <Toggle on={inflationActive} onChange={setInflationActive}>
+                {inflationActive ? "Prise en compte" : "Ignorée"}
+              </Toggle>
+            </div>
+            {inflationActive ? (
+              <>
+                <RateField
+                  label="Inflation annuelle"
+                  value={inflation}
+                  onChange={setInflation}
+                  max={10}
                 />
                 <p className="hint">
-                  Chaque année, {pct(tauxRetrait)} % du solde du moment. Le
-                  revenu varie mais le capital ne tombe jamais à zéro.
+                  L'inflation n'est pas une phase : elle court sur toute la
+                  durée, épargne comprise. Elle ne change aucun montant simulé —
+                  elle dit ce qu'ils vaudront réellement. Utilisez « euros
+                  d'aujourd'hui » sur le graphe pour la voir à l'œuvre.
                 </p>
               </>
             ) : (
-              <FluxList
-                items={retraitsP2}
-                setItems={setRetraitsP2}
-                addLabel="Ajouter un retrait"
-              />
+              <p className="hint">
+                Tous les montants sont lus en euros courants, sans correction du
+                pouvoir d'achat.
+              </p>
             )}
-
-            <button
-              className="maxbtn"
-              onClick={appliquerMax}
-              disabled={!maxRetrait.ok}
-            >
-              Régler au retrait maximum
-            </button>
-            <p className="hint">{maxHint}</p>
-            <p className={`flag ${capitalPreserve ? "ok" : "ko"}`}>
-              {capitalPreserve
-                ? `Capital préservé : ${eur(finalBalance)} à ${sim.dureeMaxAge} ans, soit au moins les ${eur(pot)} d'aujourd'hui.`
-                : depletedAge
-                  ? `Capital épuisé vers ${Math.floor(depletedAge)} ans.`
-                  : `Capital entamé : ${eur(finalBalance)} à ${sim.dureeMaxAge} ans, contre ${eur(cibleCapital)} pour ne rien perdre.`}
-            </p>
-          </div>
-        </section>
+          </section>
+        </div>
 
         {/* -------- Résultats -------- */}
         <section className="results" id="resultats">
           <div className="synthese">{synthese}</div>
 
           <div className="stats">
-            <Stat
-              color={depletedAge ? C.danger : C.growth}
-              label="Capital · début → fin de retraite"
-              value={`${eur(pot)} → ${eur(finalBalance)}`}
-              sub={
-                depletedAge
-                  ? `${ageRetraite} ans → épuisé à ${Math.floor(depletedAge)} ans`
-                  : `${ageRetraite} ans → ${sim.dureeMaxAge} ans`
-              }
-            />
-            <Stat
-              color={C.gold}
-              label="Retraits (par mois)"
-              value={
-                revenuVariable
-                  ? `${eur(revenuDebut)} → ${eur(revenuFin)}`
-                  : eur(revenuDebut)
-              }
-              sub={revenuVariable ? "début → fin de retraite" : "moyenne mensuelle"}
-            />
-            <Stat
-              color={C.ink}
-              label="Total versé"
-              value={eur(totalContrib)}
-              sub="capital + dépôts − retraits épargne"
-            />
-            <Stat
-              color={C.growth}
-              label="Intérêts générés"
-              value={eur(totalInterest)}
-              sub={`soit ${Math.round(
-                (totalInterest / Math.max(totalContrib, 1)) * 100
-              )} % du versé`}
-            />
+            {tuiles.map((t) => (
+              <Stat key={t.k} color={t.color} label={t.label} value={t.value} sub={t.sub} />
+            ))}
           </div>
 
           <div className="chart-card">
@@ -536,13 +754,22 @@ export default function App() {
               <span>
                 <i style={{ background: C.gold }} /> Intérêts composés
               </span>
+              {vueReelleDispo && (
+                <Toggle
+                  on={vueReelle}
+                  onChange={setVueReelle}
+                  title={`Déflate tous les montants de ${pct(infl)} % par an`}
+                >
+                  euros d'aujourd'hui
+                </Toggle>
+              )}
               {depletedAge && (
                 <span>
                   <i style={{ background: C.danger }} /> Épuisement
                 </span>
               )}
             </div>
-            <div style={{ width: "100%", height: 320 }}>
+            <div className="chart-box">
               <ResponsiveContainer>
                 <AreaChart
                   data={points}
@@ -597,7 +824,7 @@ export default function App() {
                   />
                   <Area
                     type="monotone"
-                    dataKey="capital"
+                    dataKey={kCap}
                     name="Capital investi"
                     stackId="a"
                     stroke={C.growth}
@@ -607,7 +834,7 @@ export default function App() {
                   />
                   <Area
                     type="monotone"
-                    dataKey="interets"
+                    dataKey={kInt}
                     name="Intérêts composés"
                     stackId="a"
                     stroke={C.gold}
@@ -630,6 +857,66 @@ export default function App() {
             </div>
           </div>
 
+          {sim.totalRetraits > 0 && (
+            <div className="chart-card">
+              <div className="chart-head">
+                <span>
+                  <i style={{ background: C.gold }} /> Retraits par an
+                </span>
+                <span className="ch-note">
+                  {vueReelle ? "en euros d'aujourd'hui" : "en euros courants"}
+                </span>
+              </div>
+              <div className="chart-box chart-box-sm">
+                <ResponsiveContainer>
+                  <AreaChart
+                    data={points.filter((p) => p.retraitAn > 0)}
+                    margin={{ top: 8, right: 12, left: 4, bottom: 0 }}
+                  >
+                    <defs>
+                      <linearGradient id="gRet" x1="0" y1="0" x2="0" y2="1">
+                        <stop offset="0%" stopColor={C.gold} stopOpacity={0.5} />
+                        <stop offset="100%" stopColor={C.gold} stopOpacity={0.1} />
+                      </linearGradient>
+                    </defs>
+                    <CartesianGrid stroke={C.line} vertical={false} />
+                    <XAxis
+                      dataKey="x"
+                      type="number"
+                      domain={["dataMin", "dataMax"]}
+                      tickFormatter={(v) => `${Math.round(v)}`}
+                      tick={{ fill: C.muted, fontSize: 12 }}
+                      tickLine={false}
+                      axisLine={{ stroke: C.line }}
+                    />
+                    <YAxis
+                      tickFormatter={eurShort}
+                      tick={{ fill: C.muted, fontSize: 12 }}
+                      tickLine={false}
+                      axisLine={false}
+                      width={54}
+                    />
+                    <Tooltip content={<RetraitTip vueReelle={vueReelle} />} />
+                    <Area
+                      type="monotone"
+                      dataKey={kRet}
+                      name="Retraits"
+                      stroke={C.gold}
+                      strokeWidth={2}
+                      fill="url(#gRet)"
+                      dot={false}
+                    />
+                  </AreaChart>
+                </ResponsiveContainer>
+              </div>
+              <p className="hint">
+                Total retiré sur la simulation : <b>{eur(sim.totalRetraits)}</b>.
+                {vueReelle &&
+                  " Déflaté, on voit ce que ces retraits achètent vraiment au fil du temps."}
+              </p>
+            </div>
+          )}
+
           <DetailTable
             annees={annees}
             ouvertes={ouvertes}
@@ -640,14 +927,15 @@ export default function App() {
         </section>
       </div>
 
-      <StickyResult pot={pot} revenu={revenuDebut} alerte={!!depletedAge} />
+      <StickyResult tuiles={tuiles} onReglages={() => setMenuOuvert(true)} />
 
       <footer className="ft">
-        Estimation indicative — le taux saisi est un taux nominal annuel,
-        capitalisé selon la fréquence choisie. Les montants du graphe et du
-        tableau sont en euros courants : l'inflation ne sert qu'à fixer la cible
-        du retrait maximum. Hors fiscalité. À valider avec un professionnel
-        avant toute décision.
+        Estimation indicative — les taux saisis sont nominaux et annuels,
+        capitalisés selon la fréquence choisie. Les rendements de référence sont
+        des moyennes de très long terme, jamais une promesse. Le tableau est en
+        euros courants ; le graphe se lit au choix en euros courants ou en euros
+        d'aujourd'hui. Hors fiscalité. À valider avec un professionnel avant
+        toute décision.
       </footer>
     </div>
   );
@@ -657,13 +945,12 @@ export default function App() {
 /*  Sous-composants                                                    */
 /* ------------------------------------------------------------------ */
 /* Barre de résultat fixe en bas d'écran (mobile uniquement).
-   Sur téléphone la grille passe en une colonne : les réglages occupent le
-   premier écran et le graphique se retrouve deux écrans plus bas. On ne voit
-   donc jamais l'effet de ce qu'on règle. Cette barre ramène les deux chiffres
-   qui comptent sous les doigts, et sert de raccourci vers les résultats. */
-function StickyResult({ pot, revenu, alerte }) {
-  // La barre fait l'aller ET le retour : une fois sur les résultats, elle
-  // ramène aux réglages. Sinon le tap n'aurait plus aucun effet visible.
+   Sur téléphone la grille passe en une colonne : les réglages occuperaient le
+   premier écran et le graphe se trouverait deux écrans plus bas. On ne verrait
+   jamais l'effet de ce qu'on règle. Le bandeau porte donc les quatre chiffres
+   clés — les tuiles sont masquées à côté, elles feraient doublon — et ouvre les
+   réglages dans un tiroir plein écran. */
+function StickyResult({ tuiles, onReglages }) {
   const [surResultats, setSurResultats] = useState(false);
 
   useEffect(() => {
@@ -682,29 +969,45 @@ function StickyResult({ pot, revenu, alerte }) {
       : "smooth";
     if (surResultats) window.scrollTo({ top: 0, behavior });
     else
-      document
-        .getElementById("resultats")
-        ?.scrollIntoView({ behavior, block: "start" });
+      document.getElementById("resultats")?.scrollIntoView({ behavior, block: "start" });
   };
 
   return (
-    <button
-      className="sticky"
-      onClick={go}
-      aria-label={surResultats ? "Revenir aux réglages" : "Voir les résultats détaillés"}
-    >
-      <span className="sticky-i">
-        <em>À la retraite</em>
-        <b>{eur(pot)}</b>
-      </span>
-      <span className="sticky-i">
-        <em>Revenu / mois</em>
-        <b className={alerte ? "ko" : ""}>{eur(revenu)}</b>
-      </span>
-      <span className="sticky-go" aria-hidden="true">
-        {surResultats ? "\u2191" : "\u2193"}
-      </span>
-    </button>
+    <div className="sticky">
+      <button
+        className="sticky-vals"
+        onClick={go}
+        aria-label={surResultats ? "Revenir en haut" : "Voir les résultats détaillés"}
+      >
+        {tuiles.map((t) => (
+          <span className="sv" key={t.k}>
+            <em>{t.label}</em>
+            <b style={{ color: t.color === C.ink ? undefined : t.color }}>
+              {t.debut ? (
+                <>
+                  {t.debut}
+                  <i>→</i>
+                  {t.fin}
+                </>
+              ) : (
+                t.fin
+              )}
+            </b>
+          </span>
+        ))}
+      </button>
+      <button className="sticky-cfg" onClick={onReglages} aria-label="Ouvrir les réglages">
+        <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true">
+          <path
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2"
+            strokeLinecap="round"
+            d="M4 7h10M18 7h2M4 17h4M12 17h8M16 4v6M8 14v6"
+          />
+        </svg>
+      </button>
+    </div>
   );
 }
 
@@ -806,6 +1109,22 @@ function DetailTable({ annees, ouvertes, onToggle, onToggleAll, toutOuvert }) {
   );
 }
 
+function RetraitTip({ active, payload, label, vueReelle }) {
+  if (!active || !payload || !payload.length) return null;
+  const an = payload[0].value || 0;
+  return (
+    <div className="tip">
+      <div className="tip-age">{Math.round(label)} ans</div>
+      <div className="tip-val">{eur(an)}</div>
+      <div className="tip-row">
+        <span>soit par mois</span>
+        <b>{eur(an / 12)}</b>
+      </div>
+      {vueReelle && <div className="tip-age">en euros d'aujourd'hui</div>}
+    </div>
+  );
+}
+
 function ChartTip({ active, payload, label }) {
   if (!active || !payload || !payload.length) return null;
   const cap = payload.find((x) => x.dataKey === "capital")?.value || 0;
@@ -860,7 +1179,7 @@ const css = `
 
 .grid {
   max-width: 1100px; margin: 0 auto;
-  display: grid; grid-template-columns: 360px 1fr; gap: 20px;
+  display: grid; grid-template-columns: 400px 1fr; gap: 20px;
   align-items: start;
 }
 @media (max-width: 860px) { .grid { grid-template-columns: 1fr; } }
@@ -887,7 +1206,7 @@ const css = `
 .dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
 .sep { height: 1px; background: ${C.line}; margin: 22px 0; }
 .sub-l {
-  font-size: 12px; font-weight: 600; color: ${C.ink}; margin: 6px 0 8px;
+  font-size: 13px; font-weight: 600; color: ${C.ink}; margin: 6px 0 8px;
   text-transform: uppercase; letter-spacing: .05em;
 }
 .group {
@@ -903,7 +1222,7 @@ const css = `
   display: flex; justify-content: space-between; align-items: baseline;
   font-size: 13px; color: ${C.muted}; margin-bottom: 6px; font-weight: 500;
 }
-.fld-l b { font-family: 'Space Grotesk', sans-serif; color: ${C.ink}; font-size: 14px; }
+.fld-l b { font-family: 'Space Grotesk', sans-serif; color: ${C.ink}; font-size: 15px; }
 .fld-box {
   display: flex; align-items: center;
   border: 1px solid ${C.line}; border-radius: 10px;
@@ -1105,6 +1424,188 @@ const css = `
 }
 
 /* ================================================================== */
+/*  Réglages : trois encarts distincts                                 */
+/* ================================================================== */
+.settings { display: flex; flex-direction: column; gap: 16px; }
+.panel.off { opacity: .72; }
+
+.phase-tag .tgl { margin-left: auto; }
+
+/* Boutons de rendement de référence (indices, produits défensifs) */
+.presets { margin: 0 0 10px; }
+.preset-row { display: flex; gap: 6px; flex-wrap: wrap; }
+.preset-row button {
+  flex: 1 1 auto; border: 1px solid ${C.line}; background: ${C.card};
+  border-radius: 8px; padding: 7px 10px; font-size: 12.5px; font-weight: 600;
+  color: ${C.muted}; cursor: pointer; transition: all .15s; white-space: nowrap;
+}
+.preset-row button:hover { color: ${C.ink}; border-color: ${C.ink}; }
+.preset-row button.on {
+  background: ${C.growth}; border-color: ${C.growth}; color: #fff;
+}
+
+/* Interrupteur compact */
+.tgl {
+  display: inline-flex; align-items: center; gap: 7px;
+  border: 1px solid ${C.line}; background: ${C.card}; border-radius: 999px;
+  padding: 5px 11px 5px 8px; font-size: 12px; font-weight: 600;
+  color: ${C.muted}; cursor: pointer; transition: all .15s;
+  font-family: inherit; letter-spacing: 0; text-transform: none;
+}
+.tgl-dot {
+  width: 9px; height: 9px; border-radius: 50%;
+  background: ${C.line}; transition: background .15s;
+}
+.tgl.on { color: ${C.growth}; border-color: ${C.growth}; }
+.tgl.on .tgl-dot { background: ${C.growth}; }
+
+/* Bloc « Avancé » */
+.adv { border-top: 1px solid ${C.line}; margin-top: 4px; padding-top: 10px; }
+.adv-h {
+  display: flex; align-items: center; gap: 8px; width: 100%;
+  border: 0; background: transparent; cursor: pointer; padding: 6px 0;
+  font: 600 12px 'Inter', sans-serif; color: ${C.muted};
+  text-transform: uppercase; letter-spacing: .05em;
+}
+.adv-h:hover { color: ${C.ink}; }
+.adv-c { display: inline-block; width: 12px; }
+.adv-b { padding-top: 10px; }
+
+/* ================================================================== */
+/*  Synthèse didactique                                                */
+/* ================================================================== */
+.sy-l { margin: 0 0 10px; }
+.sy-l:last-child { margin-bottom: 0; }
+.sy-ok b { color: #7FD9C0; }
+.sy-ko { color: #F0A58C; }
+.sy-ko b { color: #F0A58C; }
+.sy-note {
+  font-size: 14px; opacity: .82; border-left: 2px solid rgba(255,255,255,.22);
+  padding-left: 12px; margin-top: 14px;
+}
+
+/* ================================================================== */
+/*  Tuiles plus compactes                                              */
+/* ================================================================== */
+.stat { padding: 11px 13px 10px; border-radius: 11px; }
+.stat-bar { width: 3px; }
+.stat-l { font-size: 11px; margin-bottom: 3px; }
+.stat-v { font-size: 17px; line-height: 1.2; }
+.stat-s { font-size: 11px; margin-top: 1px; }
+.stats { gap: 10px; }
+
+/* ================================================================== */
+/*  Graphes                                                            */
+/* ================================================================== */
+.chart-box { width: 100%; height: 340px; }
+.chart-box-sm { height: 200px; }
+.chart-head { flex-wrap: wrap; align-items: center; }
+.ch-note { font-size: 11px; opacity: .75; }
+.chart-card .hint { margin-top: 10px; }
+
+/* ================================================================== */
+/*  Tiroir de réglages (mobile) + bandeau                              */
+/* ================================================================== */
+.drawer-hd { display: none; }
+.scrim { display: none; }
+
+@media (max-width: 860px) {
+  /* Les réglages quittent le flux : ils s'ouvrent en tiroir plein écran
+     depuis le bandeau. Sans ça ils occupent le premier écran et repoussent
+     les résultats hors de vue. */
+  .settings {
+    position: fixed; inset: 0; z-index: 60;
+    overflow-y: auto; -webkit-overflow-scrolling: touch;
+    background: ${C.paper};
+    transform: translateX(-100%);
+    transition: transform .24s ease;
+    gap: 12px;
+    padding:
+      max(12px, env(safe-area-inset-top))
+      max(12px, env(safe-area-inset-right))
+      calc(24px + env(safe-area-inset-bottom))
+      max(12px, env(safe-area-inset-left));
+  }
+  .settings.open { transform: translateX(0); }
+
+  .scrim {
+    display: block; position: fixed; inset: 0; z-index: 55;
+    background: rgba(18, 36, 29, .45);
+  }
+
+  .drawer-hd {
+    display: flex; align-items: center; justify-content: space-between;
+    position: sticky; top: 0; z-index: 2; margin: -4px 0 2px;
+    padding: 8px 2px 12px; background: ${C.paper};
+    font-family: 'Space Grotesk', sans-serif; font-size: 17px; font-weight: 700;
+  }
+  .drawer-hd button {
+    width: 44px; height: 44px; border: 1px solid ${C.line}; border-radius: 10px;
+    background: ${C.card}; color: ${C.muted}; font-size: 17px; cursor: pointer;
+  }
+
+  /* Les tuiles feraient doublon avec le bandeau, qui porte les mêmes chiffres. */
+  .stats { display: none; }
+
+  /* Plus de largeur utile pour les données */
+  .wrap {
+    padding-left: max(12px, env(safe-area-inset-left));
+    padding-right: max(12px, env(safe-area-inset-right));
+  }
+  .panel, .chart-card, .table-card { padding: 14px; }
+  .synthese { padding: 16px 16px; font-size: 15px; }
+  .results { gap: 14px; }
+  .chart-box { height: 300px; }
+  .chart-box-sm { height: 180px; }
+  .hd { margin-bottom: 16px; }
+
+  /* --- bandeau : les quatre chiffres + accès aux réglages --- */
+  .sticky {
+    display: flex; align-items: stretch; gap: 0;
+    padding-left: env(safe-area-inset-left);
+    padding-right: env(safe-area-inset-right);
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+  .sticky-vals {
+    flex: 1 1 auto; min-width: 0;
+    display: grid; grid-template-columns: 1fr 1fr; gap: 4px 10px;
+    border: 0; background: transparent; color: inherit; cursor: pointer;
+    font-family: inherit; text-align: left; padding: 8px 6px 8px 12px;
+  }
+  .sv { display: flex; flex-direction: column; min-width: 0; }
+  .sv em {
+    font-style: normal; font-size: 9.5px; opacity: .62; letter-spacing: .03em;
+    text-transform: uppercase; white-space: nowrap; overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .sv b {
+    font-family: 'Space Grotesk', sans-serif; font-size: 13px; font-weight: 700;
+    font-variant-numeric: tabular-nums; white-space: nowrap;
+    overflow: hidden; text-overflow: ellipsis; color: #EAF0ED;
+  }
+  .sv b i { font-style: normal; opacity: .55; margin: 0 3px; }
+  /* Sous 360 px les couples « début → fin » ne tiennent plus au corps normal. */
+  @media (max-width: 379px) {
+    .sticky-vals { gap: 3px 8px; padding-left: 10px; }
+    .sv b { font-size: 11.5px; }
+    .sv b i { margin: 0 2px; }
+    .sv em { font-size: 9px; }
+  }
+
+  .sticky-cfg {
+    flex: 0 0 auto; width: 56px; border: 0; border-left: 1px solid rgba(255,255,255,.14);
+    background: transparent; color: #EAF0ED; cursor: pointer;
+    display: flex; align-items: center; justify-content: center;
+  }
+}
+
+/* Sur grand écran le bandeau n'existe pas, les réglages restent collés. */
+@media (min-width: 861px) {
+  .settings { position: sticky; top: 20px; }
+  .panel { position: static; }
+}
+
+/* ================================================================== */
 /*  iOS / mobile                                                       */
 /*  Bloc autonome : peut être copié tel quel dans une autre version.   */
 /* ================================================================== */
@@ -1149,6 +1650,11 @@ button, select, .rng, .seg button {
   .flux-x { min-height: 46px; min-width: 46px; font-size: 22px; }
   .flux-add, .seg button { min-height: 46px; font-size: 14px; }
   .maxbtn { min-height: 46px; font-size: 14px; }
+  /* Contrôles ajoutés avec les presets, l'inflation et le bloc avancé */
+  .preset-row button { min-height: 44px; font-size: 13px; }
+  .tgl { min-height: 44px; padding: 0 14px 0 11px; font-size: 13px; }
+  .adv-h { min-height: 44px; }
+  .sticky-cfg { min-height: 44px; }
   .table-head button { min-height: 44px; padding: 6px 14px; font-size: 13px; }
 
   /* Les lignes d'année du tableau sont cliquables (dépliage). On leur donne

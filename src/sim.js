@@ -5,6 +5,9 @@
 // Plafond du curseur « retrait annuel » — le solveur ne propose jamais au-delà.
 export const MAX_TAUX_RETRAIT = 12;
 
+// Sans phase 2, jusqu'où on déroule l'épargne sur le graphe.
+export const AGE_FIN_SANS_RETRAITE = 90;
+
 /* Applique un flux € à un mois donné, renvoie le montant (indexé) ou 0 */
 function montantFlux(f, mm, yearIdx) {
   const applies = f.freq === "mois" ? true : mm === 1;
@@ -27,9 +30,22 @@ export function runSim({
   modeRetrait,
   tauxRetrait,
   retraitsP2,
+  phase2 = true,
+  inflation = 0,
+  ageFinSansRetraite = AGE_FIN_SANS_RETRAITE,
 }) {
-  const dureeEpargne = Math.max(0, ageBascule - age);
+  // Sans phase 2, on ne s'arrête pas à la bascule : l'épargne continue de
+  // courir jusqu'à ageFinSansRetraite. Le palier reste marqué sur le graphe,
+  // mais il ne déclenche plus de retraits.
+  const finAcc = phase2 ? ageBascule : Math.max(ageBascule, ageFinSansRetraite);
+  const dureeEpargne = Math.max(0, finAcc - age);
   const mAcc = Math.round(dureeEpargne * 12);
+
+  // Pouvoir d'achat : 1 € à l'âge `a` vaut `defl(a)` € d'aujourd'hui.
+  // L'inflation n'est pas une phase — elle court sur toute la timeline,
+  // accumulation comprise. C'est un point de vue sur les montants, pas
+  // une étape de la simulation.
+  const defl = (a) => Math.pow(1 + inflation / 100, -(a - age));
 
   // Facteur de croissance mensuel selon la fréquence de capitalisation.
   // Le taux saisi est un taux nominal annuel.
@@ -45,16 +61,28 @@ export function runSim({
   let totalInterest = 0;
   let depletedAge = null;
 
-  const pt = (x, baseline, phase) => ({
-    x,
-    capital: Math.min(baseline, Math.max(balance, 0)),
-    interets: Math.max(balance - baseline, 0),
-    bal: Math.max(balance, 0),
-    phase,
-  });
+  const pt = (x, baseline, phase, retraitAn = 0) => {
+    const cap = Math.min(baseline, Math.max(balance, 0));
+    const int = Math.max(balance - baseline, 0);
+    const k = defl(x);
+    return {
+      x,
+      capital: cap,
+      interets: int,
+      bal: Math.max(balance, 0),
+      phase,
+      retraitAn,
+      // mêmes grandeurs en euros d'aujourd'hui
+      capitalR: cap * k,
+      interetsR: int * k,
+      balR: Math.max(balance, 0) * k,
+      retraitAnR: retraitAn * k,
+    };
+  };
 
   const points = [pt(age, contribCum, "acc")];
   const months = [];
+  let retraitAnneeAcc = 0;
 
   // Enregistre le mois écoulé — à appeler une fois le solde à jour.
   const rec = (m, phase, soldeDebut, dep, ret, intr) =>
@@ -92,22 +120,26 @@ export function runSim({
       contribCum -= amt;
       ret += amt;
     }
+    retraitAnneeAcc += ret;
     if (balance <= 0 && depletedAge === null) {
       depletedAge = age + m / 12;
       balance = 0;
       rec(m, "acc", soldeDebut, dep, ret, intr);
-      points.push(pt(age + m / 12, contribCum, "acc"));
+      points.push(pt(age + m / 12, contribCum, "acc", retraitAnneeAcc));
       break acc;
     }
     rec(m, "acc", soldeDebut, dep, ret, intr);
-    if (m % 12 === 0) points.push(pt(age + m / 12, contribCum, "acc"));
+    if (m % 12 === 0) {
+      points.push(pt(age + m / 12, contribCum, "acc", retraitAnneeAcc));
+      retraitAnneeAcc = 0;
+    }
   }
 
   const pot = balance;
   const ageRetraite = age + dureeEpargne;
   const retraitsParAn = [];
 
-  if (depletedAge === null) {
+  if (depletedAge === null && phase2) {
     // Bascule : tout l'accumulé devient le capital de départ de la retraite.
     points.push(pt(ageRetraite, pot, "ret"));
 
@@ -139,19 +171,24 @@ export function runSim({
           balance = 0;
           rec(m, "ret", soldeDebut, 0, retMois, intr);
           retraitsParAn.push(retraitAnnee);
-          points.push(pt(ageRetraite + ry, pot, "ret"));
+          points.push(pt(ageRetraite + ry, pot, "ret", retraitAnnee));
           break ret;
         }
         rec(m, "ret", soldeDebut, 0, retMois, intr);
       }
       retraitsParAn.push(retraitAnnee);
-      points.push(pt(ageRetraite + ry, pot, "ret"));
+      points.push(pt(ageRetraite + ry, pot, "ret", retraitAnnee));
     }
   }
 
   const finalBalance = balance;
   const revenuDebut = (retraitsParAn[0] || 0) / 12;
   const revenuFin = (retraitsParAn[retraitsParAn.length - 1] || 0) / 12;
+
+  const dureeMaxAge = phase2 ? ageRetraite + dureeRetraite : finAcc;
+  // Y a-t-il le moindre retrait sur toute la simulation ? Sert à décider
+  // d'afficher ou non le graphe des retraits.
+  const totalRetraits = months.reduce((s, r) => s + r.retraits, 0);
 
   return {
     points,
@@ -164,7 +201,13 @@ export function runSim({
     depletedAge,
     revenuDebut,
     revenuFin,
-    dureeMaxAge: ageRetraite + dureeRetraite,
+    dureeMaxAge,
+    phase2,
+    totalRetraits,
+    // Facteur de conversion en euros d'aujourd'hui à la fin de la simulation.
+    deflateurFin: defl(dureeMaxAge),
+    finalBalanceR: finalBalance * defl(dureeMaxAge),
+    potR: pot * defl(ageRetraite),
   };
 }
 
@@ -209,10 +252,56 @@ export const scaleRetraits = (items, k) =>
 export const retraitAnnuel = (items) =>
   items.reduce((s, w) => s + w.montant * (w.freq === "mois" ? 12 : 1), 0);
 
+/* Le retrait qui laisse le capital À L'ÉQUILIBRE : le solde de fin de retraite
+   égale celui de la bascule. La courbe du capital est alors horizontale — on
+   ne consomme que ce que le rendement produit, ni plus ni moins.
+
+   C'est bien un équilibre en euros courants. En pouvoir d'achat le capital
+   s'érode quand même de l'inflation : c'est ce que montre l'affichage « en
+   euros d'aujourd'hui », et c'est une information, pas un défaut du réglage. */
+export function solveEquilibre(params) {
+  const { pot, phase2 } = runSim(params);
+  if (!phase2) return { ok: false, reason: "nophase2" };
+  if (!(pot > 0)) return { ok: false, reason: "nopot" };
+  if (!(params.dureeRetraite > 0)) return { ok: false, reason: "nopot" };
+
+  const brut = solveMaxRetrait(params, pot, { arrondi: "brut" });
+  if (!brut.ok) return { ...brut, cible: pot };
+
+  const ecart = (p) => Math.abs(runSim(p).finalBalance - pot);
+
+  if (params.modeRetrait === "pct") {
+    // Le curseur avance par pas de 0,1 : on garde le cran le plus PROCHE de
+    // l'équilibre, pas le cran inférieur. Arrondir vers le bas laisserait
+    // systématiquement la courbe remonter.
+    const bas = Math.floor(brut.taux * 10) / 10;
+    const haut = Math.min(MAX_TAUX_RETRAIT, Math.round((bas + 0.1) * 10) / 10);
+    const taux =
+      ecart({ ...params, tauxRetrait: haut }) < ecart({ ...params, tauxRetrait: bas })
+        ? haut
+        : bas;
+    return { ok: true, taux, clamped: brut.clamped, cible: pot };
+  }
+
+  // Mode € : les montants sont des euros entiers, même raisonnement.
+  const bas = scaleRetraits(params.retraitsP2, brut.scale);
+  const haut = params.retraitsP2.map((w, i) => ({ ...w, montant: bas[i].montant + 1 }));
+  const retenus =
+    ecart({ ...params, retraitsP2: haut }) < ecart({ ...params, retraitsP2: bas })
+      ? haut
+      : bas;
+  return {
+    ok: true,
+    montants: retenus,
+    retraitAn1: retraitAnnuel(retenus),
+    cible: pot,
+  };
+}
+
 /* Le retrait le plus élevé qui laisse, en fin de retraite, un capital valant
    au moins la cible. Le solde final décroît quand le retrait monte : une
    dichotomie suffit. Renvoie un taux (mode %) ou un facteur (mode €). */
-export function solveMaxRetrait(params, cible) {
+export function solveMaxRetrait(params, cible, { arrondi = "bas" } = {}) {
   const { modeRetrait, retraitsP2 } = params;
 
   const soldeFinal = (x) => {
@@ -224,7 +313,7 @@ export function solveMaxRetrait(params, cible) {
     return s.depletedAge !== null ? -Infinity : s.finalBalance;
   };
 
-  // Même sans aucun retrait, le rendement ne suit pas l'inflation.
+  // Même sans aucun retrait, la cible n'est pas atteignable.
   if (soldeFinal(0) < cible) return { ok: false, reason: "impossible" };
 
   const dicho = (lo, hi) => {
@@ -239,8 +328,13 @@ export function solveMaxRetrait(params, cible) {
   if (modeRetrait === "pct") {
     if (soldeFinal(MAX_TAUX_RETRAIT) >= cible)
       return { ok: true, taux: MAX_TAUX_RETRAIT, clamped: true };
-    // Pas du curseur : 0,1 point, arrondi vers le bas.
-    return { ok: true, taux: Math.floor(dicho(0, MAX_TAUX_RETRAIT) * 10) / 10 };
+    const exact = dicho(0, MAX_TAUX_RETRAIT);
+    // « bas » : on ne dépasse jamais la cible. « brut » : valeur non arrondie,
+    // pour que l'appelant choisisse lui-même son cran.
+    return {
+      ok: true,
+      taux: arrondi === "brut" ? exact : Math.floor(exact * 10) / 10,
+    };
   }
 
   // Mode € : le bouton met les montants saisis à l'échelle, il n'en crée pas.
