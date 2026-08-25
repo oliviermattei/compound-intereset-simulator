@@ -32,7 +32,6 @@
 		format json
 	}
 
-	respond /health 200
 
 	header {
 		X-XSS-Protection "1; mode=block"
@@ -69,17 +68,32 @@
 
 	root * {{.DIST_DIR}}
 
-	file_server {
-		hide .git
-		hide .env*
-	}
-
 	encode {
 		gzip
 		zstd
 	}
 
-	try_files {path} {path}.html {path}/index.html /index.html
+	# --- Sonde de santé ------------------------------------------------
+	# Caddy n'exécute pas les directives dans l'ordre du fichier mais dans
+	# son ordre interne, où try_files (réécriture) passe AVANT respond. Un
+	# simple « respond /health 200 » se faisait donc réécrire en /index.html
+	# et renvoyait la page entière : 1,3 Ko au lieu d'une sonde.
+	#
+	# Les blocs handle, eux, sont mutuellement exclusifs et évalués dans
+	# l'ordre écrit : /health ne peut plus atteindre la réécriture SPA.
+	# Une sonde qui répond vraiment est la condition des rolling updates
+	# Coolify, donc du déploiement sans coupure.
+	handle /health {
+		respond "OK" 200
+	}
+
+	handle {
+		try_files {path} {path}.html {path}/index.html /index.html
+		file_server {
+			hide .git
+			hide .env*
+		}
+	}
 
 	handle_errors {
 		rewrite * /{err.status_code}.html

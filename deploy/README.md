@@ -47,6 +47,32 @@ connaît pas l'extension `.webmanifest` et n'enverrait aucun Content-Type ;
 avec `nosniff`, le manifest serait rejeté et l'app cesserait d'être
 installable.
 
+## Bad Gateway pendant quelques instants à chaque déploiement
+
+C'est le comportement normal d'un déploiement Coolify **sans rolling update** :
+l'ancien conteneur est arrêté, le nouveau démarre, et pendant l'intervalle le
+proxy n'a rien vers quoi router. D'où un 502 transitoire.
+
+Le supprimer demande deux réglages, dans l'application Coolify :
+
+1. **Health Check** — chemin `/health`, code attendu `200`. La sonde est
+   servie par le `Caddyfile.template` et renvoie « OK » en 2 octets.
+2. **Rolling Updates** — démarre le nouveau conteneur, attend que la sonde
+   passe, puis arrête l'ancien.
+
+Les rolling updates **exigent** une sonde valide et qui passe : sans elle,
+Coolify ne peut pas vérifier que le conteneur est prêt et retombe sur un
+déploiement classique, avec sa coupure. Trois autres conditions doivent être
+réunies : nom de conteneur par défaut, pas de Docker Compose, et aucun port
+mappé sur l'hôte — un port déjà pris empêche le nouveau conteneur de démarrer
+en parallèle.
+
+Attention à l'ordre des directives Caddy : il n'exécute pas le fichier de haut
+en bas mais suit son ordre interne, où `try_files` passe avant `respond`. Un
+`respond /health 200` posé au milieu du bloc se fait donc réécrire en
+`/index.html` et renvoie la page entière. La sonde vit pour cette raison dans
+un bloc `handle`, mutuellement exclusif et évalué dans l'ordre écrit.
+
 ## Vérifier après déploiement
 
 ```bash
@@ -54,7 +80,7 @@ curl -s  https://compound.olm.re/ | grep build-id                       # versio
 curl -sI https://compound.olm.re/ | grep -i cache-control               # no-cache
 curl -sI https://compound.olm.re/assets/<bundle>.js | grep -i cache     # immutable
 curl -sI https://compound.olm.re/manifest.webmanifest | grep -i type    # manifest+json
-curl -s -o /dev/null -w '%{http_code}\n' https://compound.olm.re/health # 200
+curl -s -w ' <- doit tenir en 2 octets\n' https://compound.olm.re/health   # OK
 ```
 
 `deploy/Caddyfile` est une variante autonome (Caddy hors Railpack), gardée
