@@ -1,0 +1,46 @@
+# Caddyfile pour un CONTENEUR derrière le proxy Coolify.
+#
+# NE PAS placer ce fichier à la racine du dépôt : Nixpacks y détecte
+# automatiquement un Caddyfile et remplace celui qu'il génère. Un bloc
+# de domaine ici ferait tenter à Caddy son propre certificat TLS sur le
+# port 443, alors que le proxy lui parle en HTTP sur un port interne
+# -> le conteneur ne répond plus et le proxy renvoie 502.
+#
+# Deux règles pour rester compatible avec un conteneur :
+#   1. écouter sur un port en clair, jamais sur un nom de domaine
+#   2. servir depuis le répertoire de build réel, pas un chemin de VPS
+
+:{$PORT:80} {
+	root * /app/dist
+	encode zstd gzip
+
+	# --- Actifs versionnés par empreinte (index-C3PyYXIn.js, …) -------------
+	# Le nom change à chaque build : le contenu ne peut jamais devenir obsolète.
+	@immutable path /assets/*
+	header @immutable Cache-Control "public, max-age=31536000, immutable"
+
+	# --- Tout le reste : HTML, manifest, icônes ----------------------------
+	# `no-cache` ne veut PAS dire « ne pas mettre en cache », mais « garde-le
+	# et revalide toujours avant de t'en servir ». Le navigateur envoie un
+	# If-None-Match, le serveur répond 304 (corps vide). Aussi rapide qu'un
+	# cache classique, mais jamais périmé.
+	#
+	# C'est CE point qui corrige la mise à jour : le HTML porte le nom du
+	# bundle courant. S'il reste frais, la bonne version se charge.
+	@volatile not path /assets/*
+	header @volatile Cache-Control "no-cache"
+
+	# Caddy ne connaît pas l'extension .webmanifest et n'enverrait aucun
+	# Content-Type ; combiné à nosniff le manifest serait rejeté et l'app
+	# cesserait d'être installable.
+	@manifest path /manifest.webmanifest
+	header @manifest Content-Type "application/manifest+json; charset=utf-8"
+
+	header {
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "strict-origin-when-cross-origin"
+	}
+
+	try_files {path} /index.html
+	file_server
+}
