@@ -1,0 +1,88 @@
+# Caddyfile personnalisé pour Railpack (Coolify).
+#
+# Railpack cherche « Caddyfile.template » puis « Caddyfile » à la racine du
+# projet, et ce fichier REMPLACE le sien. Il est traité comme un template Go :
+# {{.DIST_DIR}} vaut path.Join("/app", outputDir), soit /app/dist pour Vite.
+#
+# Ce fichier reprend le template Railpack à l'identique et n'y ajoute que la
+# politique de cache. Deux règles à ne jamais casser :
+#
+#   1. auto_https off + écoute sur :{$PORT:80}. Le proxy Coolify parle au
+#      conteneur en HTTP sur un port interne. Un bloc de domaine à la place
+#      ferait tenter à Caddy un certificat ACME depuis le conteneur, échouer,
+#      et le proxy renverrait 502.
+#   2. servir depuis {{.DIST_DIR}}, jamais un chemin de VPS.
+
+{
+	admin off
+	persist_config off
+	auto_https off
+
+	log {
+		format json
+	}
+
+	servers {
+		trusted_proxies static private_ranges
+	}
+}
+
+:{$PORT:80} {
+	log {
+		format json
+	}
+
+	respond /health 200
+
+	header {
+		X-XSS-Protection "1; mode=block"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		Content-Security-Policy "default-src 'self'; img-src 'self' data: https: *; style-src 'self' 'unsafe-inline' https: *; script-src 'self' 'unsafe-inline' https: *; font-src 'self' data: https: *; connect-src 'self' https: *; media-src 'self' https: *; object-src 'none'; frame-src 'self' https: *;"
+		-Server
+	}
+
+	# ------------------------------------------------------------------
+	#  Politique de cache — c'est elle qui corrige la mise à jour de la PWA
+	# ------------------------------------------------------------------
+	# L'app est installable SANS service worker, donc sans cache applicatif.
+	# La fraîcheur repose entièrement sur ces deux règles.
+
+	# Actifs versionnés par empreinte : le nom change à chaque build, le
+	# contenu ne peut jamais devenir obsolète. Cache maximal.
+	@immutable path /assets/*
+	header @immutable Cache-Control "public, max-age=31536000, immutable"
+
+	# Tout le reste. « no-cache » ne veut pas dire « ne pas mettre en cache »
+	# mais « garde-le et revalide toujours avant de t'en servir » : le
+	# navigateur envoie un If-None-Match et reçoit un 304 au corps vide.
+	# Le HTML porte le nom du bundle courant — tant qu'il est revalidé, la
+	# bonne version se charge, sans jamais recréer le raccourci iOS.
+	@volatile not path /assets/*
+	header @volatile Cache-Control "no-cache"
+
+	# Caddy ne connaît pas l'extension .webmanifest et n'enverrait aucun
+	# Content-Type ; avec nosniff le manifest serait rejeté et l'app
+	# cesserait d'être installable.
+	@manifest path /manifest.webmanifest
+	header @manifest Content-Type "application/manifest+json; charset=utf-8"
+
+	root * {{.DIST_DIR}}
+
+	file_server {
+		hide .git
+		hide .env*
+	}
+
+	encode {
+		gzip
+		zstd
+	}
+
+	try_files {path} {path}.html {path}/index.html /index.html
+
+	handle_errors {
+		rewrite * /{err.status_code}.html
+		file_server
+	}
+}

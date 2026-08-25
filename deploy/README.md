@@ -1,12 +1,32 @@
-# Déploiement
+# Déploiement — Coolify + Railpack
 
-Le build produit `dist/` : un `index.html`, des actifs versionnés par
-empreinte dans `assets/`, le manifest PWA et les icônes.
+Build pack : **Railpack**. Il sert les fichiers statiques avec Caddy.
 
-## La règle qui compte
+## Le fichier qui compte : `Caddyfile.template` (à la racine)
+
+Railpack cherche `Caddyfile.template` puis `Caddyfile` **à la racine du
+projet** et, s'il en trouve un, **remplace le sien**. Il le traite comme un
+template Go, avec `{{.DIST_DIR}}` = `path.Join("/app", outputDir)`, soit
+`/app/dist` pour Vite.
+
+Notre `Caddyfile.template` reprend le template Railpack à l'identique et n'y
+ajoute que la politique de cache.
+
+### Deux règles à ne jamais casser
+
+1. **`auto_https off` et écoute sur `:{$PORT:80}`.** Le proxy Coolify parle
+   au conteneur en HTTP sur un port interne. Un bloc de domaine
+   (`compound.olm.re { … }`) réactive HTTPS automatique : Caddy tente un
+   certificat ACME depuis le conteneur, échoue, n'écoute pas sur le bon
+   port — et le proxy renvoie **502 Bad Gateway**. C'est exactement ce qui
+   est arrivé au commit `c8f271e`, corrigé en `81e7614`.
+2. **Servir depuis `{{.DIST_DIR}}`**, jamais un chemin de VPS type
+   `/srv/compound` : il n'existe pas dans l'image.
+
+## La politique de cache
 
 L'app est une PWA installable **sans service worker**, donc sans cache
-applicatif. La fraîcheur repose entièrement sur deux en-têtes HTTP :
+applicatif. La fraîcheur repose entièrement sur deux en-têtes :
 
 | Chemin | Cache-Control | Pourquoi |
 |---|---|---|
@@ -14,7 +34,7 @@ applicatif. La fraîcheur repose entièrement sur deux en-têtes HTTP :
 | tout le reste | `no-cache` | Revalidation systématique (304, corps vide). |
 
 `no-cache` ne veut pas dire « ne pas mettre en cache » : le fichier est
-gardé, mais revalidé avant chaque usage. Le HTML porte le nom du bundle
+gardé mais revalidé avant chaque usage. Le HTML porte le nom du bundle
 courant — tant qu'il est revalidé, la bonne version se charge.
 
 Sans ces en-têtes, Safari applique un cache heuristique (≈10 % du temps
@@ -22,31 +42,20 @@ Sans ces en-têtes, Safari applique un cache heuristique (≈10 % du temps
 périmée pendant des jours. C'est ce qui obligeait à supprimer puis recréer
 le raccourci sur l'écran d'accueil.
 
-Le manifest doit aussi être servi en `application/manifest+json` : sans
-Content-Type et avec `nosniff`, il est rejeté et l'app cesse d'être
+Le manifest doit aussi sortir en `application/manifest+json` : Caddy ne
+connaît pas l'extension `.webmanifest` et n'enverrait aucun Content-Type ;
+avec `nosniff`, le manifest serait rejeté et l'app cesserait d'être
 installable.
-
-## Selon le build pack Coolify
-
-**Static** — sert avec Nginx sur le port 80. Colle `nginx.conf` dans
-*Configuration -> Nginx Configuration*. Vérifie que `root` correspond au
-*Publish Directory*.
-
-**Nixpacks** (site statique) — sert avec Caddy. Nixpacks génère un
-Caddyfile, et **un `Caddyfile` à la racine du dépôt le remplace**. C'est
-pourquoi celui-ci vit dans `deploy/` : à la racine, son bloc de domaine
-faisait tenter à Caddy son propre certificat TLS sur le port 443 alors
-que le proxy lui parle en HTTP sur un port interne, et le conteneur ne
-répondait plus (502).
-
-Pour l'utiliser, copie `deploy/Caddyfile` à la racine **au moment du
-build** — jamais tel quel avec un bloc de domaine.
 
 ## Vérifier après déploiement
 
 ```bash
-curl -s https://compound.olm.re/ | grep build-id                       # version servie
-curl -sI https://compound.olm.re/ | grep -i cache-control              # no-cache
-curl -sI https://compound.olm.re/assets/<bundle>.js | grep -i cache    # immutable
-curl -sI https://compound.olm.re/manifest.webmanifest | grep -i type   # manifest+json
+curl -s  https://compound.olm.re/ | grep build-id                       # version servie
+curl -sI https://compound.olm.re/ | grep -i cache-control               # no-cache
+curl -sI https://compound.olm.re/assets/<bundle>.js | grep -i cache     # immutable
+curl -sI https://compound.olm.re/manifest.webmanifest | grep -i type    # manifest+json
+curl -s -o /dev/null -w '%{http_code}\n' https://compound.olm.re/health # 200
 ```
+
+`deploy/Caddyfile` est une variante autonome (Caddy hors Railpack), gardée
+pour référence. Elle n'est pas lue par le déploiement.
