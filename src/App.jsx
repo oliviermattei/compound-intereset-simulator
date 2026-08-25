@@ -1,5 +1,12 @@
 import React, { useState, useMemo, useEffect } from "react";
 import {
+  MAX_TAUX_RETRAIT,
+  groupYears,
+  runSim,
+  scaleRetraits,
+  solveMaxRetrait,
+} from "./sim.js";
+import {
   AreaChart,
   Area,
   XAxis,
@@ -53,6 +60,7 @@ const eurShort = (n) => {
 };
 
 const pct = (x) => x.toString().replace(".", ",");
+
 
 /* ------------------------------------------------------------------ */
 /*  Champs                                                             */
@@ -169,12 +177,6 @@ function FluxList({ items, setItems, addLabel }) {
   );
 }
 
-/* Applique un flux € à un mois donné, renvoie le montant (indexé) ou 0 */
-function montantFlux(f, mm, yearIdx) {
-  const applies = f.freq === "mois" ? true : mm === 1;
-  if (!applies) return 0;
-  return f.montant * Math.pow(1 + (f.augmentation || 0) / 100, yearIdx);
-}
 
 /* ------------------------------------------------------------------ */
 /*  App                                                                */
@@ -201,137 +203,46 @@ export default function App() {
   const [retraitsP2, setRetraitsP2] = useState([
     { id: uid(), montant: 2000, freq: "an", augmentation: 0 },
   ]);
+  // Sert de cible au bouton « retrait max » : préserver le capital en pouvoir
+  // d'achat, pas seulement en euros courants.
+  const [inflation, setInflation] = useState(2);
 
-  const sim = useMemo(() => {
-    const dureeEpargne = Math.max(0, ageBascule - age);
-    const mAcc = Math.round(dureeEpargne * 12);
+  // Années dépliées dans le tableau de détail (index d'année)
+  const [ouvertes, setOuvertes] = useState(() => new Set());
 
-    // Facteur de croissance mensuel selon la fréquence de capitalisation.
-    // Le taux saisi est un taux nominal annuel.
-    const growth = (rPct, m1) => {
-      const r = rPct / 100;
-      if (compound === "jour") return Math.pow(1 + r / 365, 365 / 12);
-      if (compound === "mois") return 1 + r / 12;
-      return m1 % 12 === 0 ? 1 + r : 1; // annuel : crédité en fin d'année
-    };
+  const params = useMemo(
+    () => ({
+      age,
+      capital,
+      tauxEpargne,
+      compound,
+      depots,
+      retraitsP1,
+      ageBascule,
+      tauxRendRetraite,
+      dureeRetraite,
+      modeRetrait,
+      tauxRetrait,
+      retraitsP2,
+    }),
+    [
+      age,
+      capital,
+      tauxEpargne,
+      compound,
+      depots,
+      retraitsP1,
+      ageBascule,
+      tauxRendRetraite,
+      dureeRetraite,
+      modeRetrait,
+      tauxRetrait,
+      retraitsP2,
+    ]
+  );
 
-    let balance = capital;
-    let contribCum = capital;
-    let totalInterest = 0;
-    let depletedAge = null;
-
-    const pt = (x, baseline, phase) => ({
-      x,
-      capital: Math.min(baseline, Math.max(balance, 0)),
-      interets: Math.max(balance - baseline, 0),
-      bal: Math.max(balance, 0),
-      phase,
-    });
-
-    const points = [pt(age, contribCum, "acc")];
-
-    // --- Phase 1 : épargne (dépôts + retraits éventuels) ---
-    acc: for (let m = 1; m <= mAcc; m++) {
-      const pre = balance;
-      balance *= growth(tauxEpargne, m);
-      totalInterest += balance - pre;
-
-      const yearIdx = Math.floor((m - 1) / 12);
-      const mm = ((m - 1) % 12) + 1;
-      for (const d of depots) {
-        const amt = montantFlux(d, mm, yearIdx);
-        balance += amt;
-        contribCum += amt;
-      }
-      for (const w of retraitsP1) {
-        const amt = montantFlux(w, mm, yearIdx);
-        balance -= amt;
-        contribCum -= amt;
-      }
-      if (balance <= 0 && depletedAge === null) {
-        depletedAge = age + m / 12;
-        balance = 0;
-        points.push(pt(age + m / 12, contribCum, "acc"));
-        break acc;
-      }
-      if (m % 12 === 0) points.push(pt(age + m / 12, contribCum, "acc"));
-    }
-
-    const pot = balance;
-    const ageRetraite = age + dureeEpargne;
-    const retraitsParAn = [];
-
-    if (depletedAge === null) {
-      // Bascule : tout l'accumulé devient le capital de départ de la retraite.
-      points.push(pt(ageRetraite, pot, "ret"));
-
-      // --- Phase 2 : retraite ---
-      ret: for (let ry = 1; ry <= dureeRetraite; ry++) {
-        let retraitAnnee = 0;
-        const yearIdx = ry - 1;
-        let pctMensuel = 0;
-        for (let mm = 1; mm <= 12; mm++) {
-          const m = mAcc + (ry - 1) * 12 + mm;
-          const pre = balance;
-          balance *= growth(tauxRendRetraite, m);
-          totalInterest += balance - pre;
-
-          if (modeRetrait === "pct") {
-            // % du solde, recalculé au début de chaque année (dynamique)
-            if (mm === 1) pctMensuel = (balance * (tauxRetrait / 100)) / 12;
-            balance -= pctMensuel;
-            retraitAnnee += pctMensuel;
-          } else {
-            for (const w of retraitsP2) {
-              const amt = montantFlux(w, mm, yearIdx);
-              balance -= amt;
-              retraitAnnee += amt;
-            }
-          }
-
-          if (balance <= 0 && depletedAge === null) {
-            depletedAge = ageRetraite + (ry - 1) + mm / 12;
-            balance = 0;
-            retraitsParAn.push(retraitAnnee);
-            points.push(pt(ageRetraite + ry, pot, "ret"));
-            break ret;
-          }
-        }
-        retraitsParAn.push(retraitAnnee);
-        points.push(pt(ageRetraite + ry, pot, "ret"));
-      }
-    }
-
-    const finalBalance = balance;
-    const revenuDebut = (retraitsParAn[0] || 0) / 12;
-    const revenuFin = (retraitsParAn[retraitsParAn.length - 1] || 0) / 12;
-
-    return {
-      points,
-      pot,
-      ageRetraite,
-      totalContrib: contribCum,
-      totalInterest,
-      finalBalance,
-      depletedAge,
-      revenuDebut,
-      revenuFin,
-      dureeMaxAge: ageRetraite + dureeRetraite,
-    };
-  }, [
-    age,
-    capital,
-    tauxEpargne,
-    compound,
-    depots,
-    retraitsP1,
-    ageBascule,
-    tauxRendRetraite,
-    dureeRetraite,
-    modeRetrait,
-    tauxRetrait,
-    retraitsP2,
-  ]);
+  const sim = useMemo(() => runSim(params), [params]);
+  const annees = useMemo(() => groupYears(sim.months), [sim]);
 
   const {
     points,
@@ -346,6 +257,61 @@ export default function App() {
   } = sim;
 
   const revenuVariable = Math.abs(revenuDebut - revenuFin) >= 1;
+
+  // Capital de bascule réévalué de l'inflation : ce que le pot doit valoir en
+  // fin de retraite pour n'avoir rien perdu en pouvoir d'achat.
+  const cibleCapital = pot * Math.pow(1 + inflation / 100, dureeRetraite);
+  const capitalPreserve = !depletedAge && finalBalance >= cibleCapital - 1;
+
+  const maxRetrait = useMemo(() => {
+    if (!(pot > 0) || dureeRetraite <= 0) return { ok: false, reason: "nopot" };
+    return solveMaxRetrait(params, cibleCapital);
+  }, [params, pot, dureeRetraite, cibleCapital]);
+
+  const appliquerMax = () => {
+    if (!maxRetrait.ok) return;
+    if (modeRetrait === "pct") setTauxRetrait(maxRetrait.taux);
+    else setRetraitsP2(scaleRetraits(retraitsP2, maxRetrait.scale));
+  };
+
+  const maxHint = !maxRetrait.ok ? (
+    maxRetrait.reason === "impossible" ? (
+      <>
+        Hors d'atteinte : même sans aucun retrait, un rendement de{" "}
+        {pct(tauxRendRetraite)} % ne suit pas une inflation de {pct(inflation)} %.
+      </>
+    ) : maxRetrait.reason === "nobase" ? (
+      <>
+        Ajoutez d'abord un retrait : le bouton met vos montants à l'échelle, il
+        n'en invente pas.
+      </>
+    ) : (
+      <>Aucun capital à la bascule : rien à régler.</>
+    )
+  ) : (
+    <>
+      Maximum :{" "}
+      <b>
+        {modeRetrait === "pct"
+          ? `${pct(maxRetrait.taux)} %/an`
+          : `${eur(maxRetrait.retraitAn1)}/an la 1re année`}
+      </b>
+      {maxRetrait.clamped && " (plafond du curseur)"} — de quoi laisser{" "}
+      {eur(cibleCapital)} à {sim.dureeMaxAge} ans, soit les {eur(pot)}{" "}
+      d'aujourd'hui après {pct(inflation)} % d'inflation par an.
+    </>
+  );
+
+  const toutOuvert = annees.length > 0 && ouvertes.size === annees.length;
+  const basculerAnnee = (yi) =>
+    setOuvertes((prev) => {
+      const next = new Set(prev);
+      if (next.has(yi)) next.delete(yi);
+      else next.add(yi);
+      return next;
+    });
+  const basculerTout = () =>
+    setOuvertes(toutOuvert ? new Set() : new Set(annees.map((y) => y.yearIdx)));
 
   const synthese = depletedAge ? (
     <>
@@ -459,6 +425,12 @@ export default function App() {
             onChange={setDureeRetraite}
             suffix="ans"
           />
+          <RateField
+            label="Inflation"
+            value={inflation}
+            onChange={setInflation}
+            max={10}
+          />
 
           <div className="group">
             <div className="sub-l">Retraits</div>
@@ -482,7 +454,7 @@ export default function App() {
                   label="Retrait annuel"
                   value={tauxRetrait}
                   onChange={setTauxRetrait}
-                  max={12}
+                  max={MAX_TAUX_RETRAIT}
                 />
                 <p className="hint">
                   Chaque année, {pct(tauxRetrait)} % du solde du moment. Le
@@ -496,6 +468,22 @@ export default function App() {
                 addLabel="Ajouter un retrait"
               />
             )}
+
+            <button
+              className="maxbtn"
+              onClick={appliquerMax}
+              disabled={!maxRetrait.ok}
+            >
+              Régler au retrait maximum
+            </button>
+            <p className="hint">{maxHint}</p>
+            <p className={`flag ${capitalPreserve ? "ok" : "ko"}`}>
+              {capitalPreserve
+                ? `Capital préservé : ${eur(finalBalance)} à ${sim.dureeMaxAge} ans, soit au moins les ${eur(pot)} d'aujourd'hui.`
+                : depletedAge
+                  ? `Capital épuisé vers ${Math.floor(depletedAge)} ans.`
+                  : `Capital entamé : ${eur(finalBalance)} à ${sim.dureeMaxAge} ans, contre ${eur(cibleCapital)} pour ne rien perdre.`}
+            </p>
           </div>
         </section>
 
@@ -641,6 +629,14 @@ export default function App() {
               </ResponsiveContainer>
             </div>
           </div>
+
+          <DetailTable
+            annees={annees}
+            ouvertes={ouvertes}
+            onToggle={basculerAnnee}
+            onToggleAll={basculerTout}
+            toutOuvert={toutOuvert}
+          />
         </section>
       </div>
 
@@ -648,8 +644,10 @@ export default function App() {
 
       <footer className="ft">
         Estimation indicative — le taux saisi est un taux nominal annuel,
-        capitalisé selon la fréquence choisie. Hors inflation et fiscalité. À
-        valider avec un professionnel avant toute décision.
+        capitalisé selon la fréquence choisie. Les montants du graphe et du
+        tableau sont en euros courants : l'inflation ne sert qu'à fixer la cible
+        du retrait maximum. Hors fiscalité. À valider avec un professionnel
+        avant toute décision.
       </footer>
     </div>
   );
@@ -721,6 +719,93 @@ function Stat({ label, value, sub, color }) {
   );
 }
 
+/* Détail de la simulation : une ligne par année, dépliable en 12 mois. */
+function DetailTable({ annees, ouvertes, onToggle, onToggleAll, toutOuvert }) {
+  const cols = (r) => (
+    <>
+      <td>{eur(r.soldeDebut)}</td>
+      <td>{r.depots ? `+ ${eur(r.depots)}` : "—"}</td>
+      <td className={r.retraits ? "neg" : ""}>
+        {r.retraits ? `− ${eur(r.retraits)}` : "—"}
+      </td>
+      <td className="int">{r.interets ? `+ ${eur(r.interets)}` : "—"}</td>
+      <td className="bal">{eur(r.soldeFin)}</td>
+    </>
+  );
+
+  return (
+    <div className="table-card">
+      <div className="table-head">
+        <h2>Détail de la simulation</h2>
+        <button onClick={onToggleAll} disabled={!annees.length}>
+          {toutOuvert ? "Tout replier" : "Tout déplier"}
+        </button>
+      </div>
+
+      <div className="tbl-scroll">
+        <table className="tbl">
+          <thead>
+            <tr>
+              <th>Âge</th>
+              <th>Solde début</th>
+              <th>Dépôts</th>
+              <th>Retraits</th>
+              <th>Intérêts</th>
+              <th>Solde fin</th>
+            </tr>
+          </thead>
+          <tbody>
+            {annees.length === 0 && (
+              <tr>
+                <td className="empty" colSpan={6}>
+                  Aucune période à afficher : ajustez l'âge de bascule ou la
+                  durée de la retraite.
+                </td>
+              </tr>
+            )}
+            {annees.map((y) => {
+              const open = ouvertes.has(y.yearIdx);
+              return (
+                <React.Fragment key={y.yearIdx}>
+                  <tr
+                    className={`y ${open ? "open" : ""}`}
+                    onClick={() => onToggle(y.yearIdx)}
+                  >
+                    <th scope="row">
+                      <span className="caret">{open ? "▾" : "▸"}</span>
+                      <i
+                        className="dot"
+                        style={{
+                          background: y.phase === "ret" ? C.gold : C.growth,
+                        }}
+                      />
+                      {Math.round(y.ageFin)} ans
+                    </th>
+                    {cols(y)}
+                  </tr>
+                  {open &&
+                    y.mois.map((r) => (
+                      <tr className="m" key={r.m}>
+                        <th scope="row">M{((r.m - 1) % 12) + 1}</th>
+                        {cols(r)}
+                      </tr>
+                    ))}
+                </React.Fragment>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+
+      <p className="hint">
+        Une ligne par année, l'âge indiqué étant celui atteint en fin d'année.
+        Cliquez une année pour en dérouler les douze mois. Le vert marque la
+        phase d'épargne, l'or la retraite.
+      </p>
+    </div>
+  );
+}
+
 function ChartTip({ active, payload, label }) {
   if (!active || !payload || !payload.length) return null;
   const cap = payload.find((x) => x.dataKey === "capital")?.value || 0;
@@ -781,8 +866,8 @@ const css = `
 @media (max-width: 860px) { .grid { grid-template-columns: 1fr; } }
 
 /* Un enfant de grid vaut par défaut min-width:auto (= min-content). Tout
-   contenu non rétrécissable (tableau en nowrap, SVG dimensionné) devient
-   alors un plancher que la piste 1fr ne peut plus franchir, et la page
+   contenu non rétrécissable — ici le tableau de détail en white-space:nowrap —
+   devient alors un plancher que la piste 1fr ne peut plus franchir, et la page
    déborde horizontalement sur mobile. */
 .panel, .results { min-width: 0; }
 
@@ -938,6 +1023,82 @@ const css = `
 .tip-row i { width: 8px; height: 8px; border-radius: 2px; display: inline-block; }
 .tip-row b { font-variant-numeric: tabular-nums; }
 
+/* retrait max */
+.maxbtn {
+  width: 100%; margin: 14px 0 8px; padding: 10px;
+  border: 1px solid ${C.gold}; border-radius: 9px;
+  background: rgba(192, 135, 43, .09); color: ${C.gold};
+  font-size: 13px; font-weight: 600; cursor: pointer; transition: all .15s;
+}
+.maxbtn:hover:not(:disabled) { background: ${C.gold}; color: #fff; }
+.maxbtn:disabled { opacity: .45; cursor: not-allowed; }
+.flag { font-size: 12px; line-height: 1.4; margin: 8px 0 0; font-weight: 500; }
+.flag.ok { color: ${C.growth}; }
+.flag.ko { color: ${C.danger}; }
+
+/* tableau de détail */
+.table-card {
+  background: ${C.card}; border: 1px solid ${C.line};
+  border-radius: 16px; padding: 22px;
+}
+.table-head {
+  display: flex; justify-content: space-between; align-items: baseline;
+  gap: 12px; margin-bottom: 12px;
+}
+.table-head h2 {
+  font-family: 'Space Grotesk', sans-serif; font-size: 16px;
+  font-weight: 600; margin: 0; letter-spacing: -.01em;
+}
+.table-head button {
+  border: 1px solid ${C.line}; background: ${C.paper}; border-radius: 8px;
+  padding: 6px 10px; font-size: 12px; color: ${C.muted}; cursor: pointer;
+  white-space: nowrap; transition: all .15s;
+}
+.table-head button:hover:not(:disabled) { color: ${C.ink}; border-color: ${C.ink}; }
+.table-head button:disabled { opacity: .45; cursor: not-allowed; }
+
+.tbl-scroll {
+  max-height: 440px; overflow: auto;
+  border: 1px solid ${C.line}; border-radius: 12px;
+}
+.tbl {
+  width: 100%; border-collapse: collapse; font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.tbl thead th {
+  position: sticky; top: 0; z-index: 1; background: ${C.paper};
+  padding: 9px 12px; text-align: right; white-space: nowrap;
+  font-size: 10px; font-weight: 600; letter-spacing: .05em;
+  text-transform: uppercase; color: ${C.muted};
+  border-bottom: 1px solid ${C.line};
+}
+.tbl thead th:first-child { text-align: left; }
+.tbl td, .tbl tbody th {
+  padding: 8px 12px; text-align: right; white-space: nowrap;
+  border-bottom: 1px solid ${C.line};
+}
+.tbl tbody th {
+  text-align: left; font-weight: 600;
+  font-family: 'Space Grotesk', sans-serif;
+}
+.tbl tr:last-child td, .tbl tr:last-child th { border-bottom: 0; }
+.tbl tr.y { cursor: pointer; }
+.tbl tr.y:hover td, .tbl tr.y:hover th { background: rgba(14, 124, 107, .05); }
+.tbl tr.y.open td, .tbl tr.y.open th { background: rgba(14, 124, 107, .08); }
+.tbl tr.m td, .tbl tr.m th {
+  background: ${C.paper}; color: ${C.muted}; font-size: 12px;
+}
+.tbl tr.m th { padding-left: 34px; font-weight: 500; }
+.tbl .caret { display: inline-block; width: 14px; color: ${C.muted}; }
+.tbl .dot { margin-right: 7px; vertical-align: middle; }
+.tbl .neg { color: ${C.danger}; }
+.tbl .int { color: ${C.growth}; }
+.tbl .bal { font-weight: 600; }
+.tbl .empty {
+  text-align: center; color: ${C.muted}; padding: 26px 12px; white-space: normal;
+}
+.table-card .hint { margin-top: 10px; }
+
 .ft {
   max-width: 1100px; margin: 28px auto 0; font-size: 12px; color: ${C.muted};
   line-height: 1.5;
@@ -987,6 +1148,12 @@ button, select, .rng, .seg button {
   .flux select { min-height: 46px; }
   .flux-x { min-height: 46px; min-width: 46px; font-size: 22px; }
   .flux-add, .seg button { min-height: 46px; font-size: 14px; }
+  .maxbtn { min-height: 46px; font-size: 14px; }
+  .table-head button { min-height: 44px; padding: 6px 14px; font-size: 13px; }
+
+  /* Les lignes d'année du tableau sont cliquables (dépliage). On leur donne
+     une hauteur de tap correcte sans faire exploser la longueur du tableau. */
+  .tbl tr.y td, .tbl tr.y th { padding-top: 12px; padding-bottom: 12px; }
 
   /* Le curseur faisait 4 px de haut pour un pouce de 18 px : la cible la
      plus difficile de l'app, alors que c'est le réglage principal. On
