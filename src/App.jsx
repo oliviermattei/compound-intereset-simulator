@@ -72,7 +72,11 @@ const ANNEE_COURANTE = new Date().getFullYear();
 /* ------------------------------------------------------------------ */
 /* Tous NOMINAUX (avant inflation), dividendes réinvestis. L'inflation est
    traitée à part, comme un point de vue sur les montants — la retrancher ici
-   la compterait deux fois. */
+   la compterait deux fois.
+
+   Chaque valeur porte sa source dans l'infobulle. Les indices actions sont des
+   moyennes séculaires ; les profils défensifs n'ont pas d'équivalent aussi
+   ancien, on s'appuie donc sur ce que les produits servent réellement. */
 
 // Phase d'accumulation : indices actions larges, moyennes de très long terme.
 const PRESETS_ACC = [
@@ -84,8 +88,18 @@ const PRESETS_ACC = [
 // Phase de retraite : les deux véhicules par lesquels on réduit le risque une
 // fois la rente entamée. On accepte moins de rendement contre moins de à-coups.
 const PRESETS_RET = [
-  { id: "fonds-euros", label: "Fonds €", taux: 2.6, aide: "Fonds euros, ≈ 2,6 %/an, capital garanti" },
-  { id: "prudent", label: "Prudent", taux: 4.5, aide: "≈ 30 % actions / 70 % obligations" },
+  {
+    id: "fonds-euros",
+    label: "Fonds €",
+    taux: 2.6,
+    aide: "Fonds euros en assurance-vie, capital garanti — 2,5 % servis en 2024, 2,63 % en 2025 (moyenne du marché français)",
+  },
+  {
+    id: "prudent",
+    label: "Prudent",
+    taux: 4,
+    aide: "Profil prudent (au plus 35 % d'actions, définition Morningstar « EUR Cautious Allocation ») — ordre de 4 %/an observé en gestion pilotée sur 2021-2025",
+  },
 ];
 
 
@@ -1016,7 +1030,9 @@ export default function App() {
       <footer className="ft">
         Estimation indicative — les taux saisis sont nominaux et annuels,
         capitalisés selon la fréquence choisie. Les rendements de référence sont
-        des moyennes de très long terme, jamais une promesse. Le tableau est en
+        des moyennes de très long terme pour les indices actions, et le
+        rendement réellement servi par les produits pour les profils défensifs
+        — jamais une promesse. Survolez un bouton pour voir sa source. Le tableau est en
         euros courants ; le graphe se lit au choix en euros courants ou en euros
         d'aujourd'hui. Hors fiscalité. À valider avec un professionnel avant
         toute décision.
