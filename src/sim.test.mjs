@@ -216,41 +216,60 @@ describe("inflation — euros d'aujourd'hui", () => {
   });
 });
 
-describe("solveEquilibre", () => {
-  it("mode % : le solde de fin retrouve celui de la bascule", () => {
+describe("solveEquilibre — équilibre RÉEL, inflation comprise", () => {
+  const infl = { ...base, inflation: 2 };
+  const amplitude = (xs) => (Math.max(...xs) - Math.min(...xs)) / Math.max(...xs);
+  const serie = (p, cle) =>
+    runSim(p).points.filter((x) => x.phase === "ret").map((x) => x[cle]);
+
+  it("sans inflation, le solde de fin retrouve celui de la bascule", () => {
     const e = solveEquilibre(base);
     assert.equal(e.ok, true);
     const s = runSim({ ...base, tauxRetrait: e.taux });
-    // à 0,5 % près : le curseur avance par crans de 0,1 point
     assert.ok(Math.abs(s.finalBalance - s.pot) / s.pot < 0.005);
   });
 
-  it("mode % : la courbe du capital est plate, sans creux ni bosse", () => {
-    const e = solveEquilibre(base);
-    const bal = runSim({ ...base, tauxRetrait: e.taux }).points
-      .filter((p) => p.phase === "ret")
-      .map((p) => p.bal);
-    const amplitude = (Math.max(...bal) - Math.min(...bal)) / Math.max(...bal);
-    assert.ok(amplitude < 0.01, `amplitude ${amplitude}`);
+  it("avec inflation, c'est le POUVOIR D'ACHAT qui est conservé", () => {
+    const e = solveEquilibre(infl);
+    assert.equal(e.ok, true);
+    const s = runSim({ ...infl, tauxRetrait: e.taux });
+    // le solde final déflaté vaut le pot déflaté à la bascule
+    assert.ok(Math.abs(s.finalBalanceR - s.potR) / s.potR < 0.01);
   });
 
-  it("le retrait d'équilibre suit le rendement servi", () => {
-    for (const r of [3, 5, 7]) {
-      const e = solveEquilibre({ ...base, tauxRendRetraite: r });
-      assert.ok(Math.abs(e.taux - r) <= 0.15, `rendement ${r} -> retrait ${e.taux}`);
+  it("la courbe plate est celle en euros d'aujourd'hui, pas en euros courants", () => {
+    const e = solveEquilibre(infl);
+    const p = { ...infl, tauxRetrait: e.taux };
+    assert.ok(amplitude(serie(p, "balR")) < 0.02, "le réel doit être plat");
+    // en euros courants le solde monte au rythme de l'inflation : c'est voulu
+    assert.ok(amplitude(serie(p, "bal")) > 0.2, "le nominal doit monter");
+  });
+
+  it("l'inflation abaisse le retrait soutenable, d'environ son propre taux", () => {
+    for (const r of [5, 7]) {
+      const sans = solveEquilibre({ ...base, tauxRendRetraite: r });
+      const avec = solveEquilibre({ ...base, tauxRendRetraite: r, inflation: 2 });
+      assert.ok(avec.taux < sans.taux, `inflation doit réduire le retrait (${r} %)`);
+      assert.ok(Math.abs(sans.taux - avec.taux - 2) < 0.6, `${sans.taux} -> ${avec.taux}`);
     }
   });
 
-  it("mode € : met les montants saisis à l'échelle de l'équilibre", () => {
+  it("refuse quand le rendement ne rattrape pas l'inflation", () => {
+    const e = solveEquilibre({ ...base, tauxRendRetraite: 1, inflation: 4 });
+    assert.equal(e.ok, false);
+    assert.equal(e.reason, "impossible");
+  });
+
+  it("mode € : met les montants saisis à l'échelle de l'équilibre réel", () => {
     const p = {
-      ...base,
+      ...infl,
       modeRetrait: "euro",
       retraitsP2: [{ id: "w", montant: 2000, freq: "an", augmentation: 0 }],
     };
     const e = solveEquilibre(p);
     assert.equal(e.ok, true);
     const s = runSim({ ...p, retraitsP2: e.montants });
-    assert.ok(Math.abs(s.finalBalance - s.pot) / s.pot < 0.005);
+    assert.ok(Math.abs(s.finalBalanceR - s.potR) / s.potR < 0.01);
   });
 
   it("refuse quand la phase 2 est désactivée", () => {

@@ -58,29 +58,35 @@ export function runSim({
 
   let balance = capital;
   let contribCum = capital;
+  let contribCumR = capital; // versements en euros d'aujourd'hui
   let totalInterest = 0;
   let depletedAge = null;
 
-  const pt = (x, baseline, phase, retraitAn = 0) => {
-    const cap = Math.min(baseline, Math.max(balance, 0));
-    const int = Math.max(balance - baseline, 0);
+  /* La ligne de base sépare « ce que j'ai mis » de « ce que ça a rapporté ».
+     Elle a sa propre version réelle : déflater la ligne NOMINALE au fil du
+     temps la ferait fondre toute seule, et la part verte descendrait même à
+     l'équilibre parfait. En phase 1 c'est le cumul des versements, chacun
+     déflaté à SA date ; en phase 2 c'est le pot de bascule, figé en euros
+     d'aujourd'hui. */
+  const pt = (x, baseline, baselineR, phase, retraitAn = 0) => {
     const k = defl(x);
+    const bal = Math.max(balance, 0);
+    const balR = bal * k;
     return {
       x,
-      capital: cap,
-      interets: int,
-      bal: Math.max(balance, 0),
+      capital: Math.min(baseline, bal),
+      interets: Math.max(bal - baseline, 0),
+      bal,
       phase,
       retraitAn,
-      // mêmes grandeurs en euros d'aujourd'hui
-      capitalR: cap * k,
-      interetsR: int * k,
-      balR: Math.max(balance, 0) * k,
+      capitalR: Math.min(baselineR, balR),
+      interetsR: Math.max(balR - baselineR, 0),
+      balR,
       retraitAnR: retraitAn * k,
     };
   };
 
-  const points = [pt(age, contribCum, "acc")];
+  const points = [pt(age, contribCum, contribCumR, "acc")];
   const months = [];
   let retraitAnneeAcc = 0;
 
@@ -108,16 +114,19 @@ export function runSim({
     const mm = ((m - 1) % 12) + 1;
     let dep = 0;
     let ret = 0;
+    const kMois = defl(age + m / 12);
     for (const d of depots) {
       const amt = montantFlux(d, mm, yearIdx);
       balance += amt;
       contribCum += amt;
+      contribCumR += amt * kMois;
       dep += amt;
     }
     for (const w of retraitsP1) {
       const amt = montantFlux(w, mm, yearIdx);
       balance -= amt;
       contribCum -= amt;
+      contribCumR -= amt * kMois;
       ret += amt;
     }
     retraitAnneeAcc += ret;
@@ -125,12 +134,12 @@ export function runSim({
       depletedAge = age + m / 12;
       balance = 0;
       rec(m, "acc", soldeDebut, dep, ret, intr);
-      points.push(pt(age + m / 12, contribCum, "acc", retraitAnneeAcc));
+      points.push(pt(age + m / 12, contribCum, contribCumR, "acc", retraitAnneeAcc));
       break acc;
     }
     rec(m, "acc", soldeDebut, dep, ret, intr);
     if (m % 12 === 0) {
-      points.push(pt(age + m / 12, contribCum, "acc", retraitAnneeAcc));
+      points.push(pt(age + m / 12, contribCum, contribCumR, "acc", retraitAnneeAcc));
       retraitAnneeAcc = 0;
     }
   }
@@ -139,9 +148,13 @@ export function runSim({
   const ageRetraite = age + dureeEpargne;
   const retraitsParAn = [];
 
+  // En euros d'aujourd'hui, le pot de bascule est une constante : c'est le
+  // pouvoir d'achat dont on dispose au départ de la retraite.
+  const potRef = pot * defl(ageRetraite);
+
   if (depletedAge === null && phase2) {
     // Bascule : tout l'accumulé devient le capital de départ de la retraite.
-    points.push(pt(ageRetraite, pot, "ret"));
+    points.push(pt(ageRetraite, pot, potRef, "ret"));
 
     // --- Phase 2 : retraite ---
     ret: for (let ry = 1; ry <= dureeRetraite; ry++) {
@@ -171,13 +184,13 @@ export function runSim({
           balance = 0;
           rec(m, "ret", soldeDebut, 0, retMois, intr);
           retraitsParAn.push(retraitAnnee);
-          points.push(pt(ageRetraite + ry, pot, "ret", retraitAnnee));
+          points.push(pt(ageRetraite + ry, pot, potRef, "ret", retraitAnnee));
           break ret;
         }
         rec(m, "ret", soldeDebut, 0, retMois, intr);
       }
       retraitsParAn.push(retraitAnnee);
-      points.push(pt(ageRetraite + ry, pot, "ret", retraitAnnee));
+      points.push(pt(ageRetraite + ry, pot, potRef, "ret", retraitAnnee));
     }
   }
 
@@ -204,10 +217,15 @@ export function runSim({
     dureeMaxAge,
     phase2,
     totalRetraits,
-    // Facteur de conversion en euros d'aujourd'hui à la fin de la simulation.
+    // Facteurs de conversion en euros d'aujourd'hui, aux deux bornes utiles.
     deflateurFin: defl(dureeMaxAge),
+    deflateurBascule: defl(ageRetraite),
+    // Revenus mensuels ramenés en euros d'aujourd'hui, chacun à SA date : un
+    // revenu qui monte peut très bien être stable en pouvoir d'achat.
+    revenuDebutR: revenuDebut * defl(ageRetraite),
+    revenuFinR: revenuFin * defl(dureeMaxAge),
     finalBalanceR: finalBalance * defl(dureeMaxAge),
-    potR: pot * defl(ageRetraite),
+    potR: potRef,
   };
 }
 
@@ -252,23 +270,27 @@ export const scaleRetraits = (items, k) =>
 export const retraitAnnuel = (items) =>
   items.reduce((s, w) => s + w.montant * (w.freq === "mois" ? 12 : 1), 0);
 
-/* Le retrait qui laisse le capital À L'ÉQUILIBRE : le solde de fin de retraite
-   égale celui de la bascule. La courbe du capital est alors horizontale — on
-   ne consomme que ce que le rendement produit, ni plus ni moins.
+/* Le retrait qui laisse le capital À L'ÉQUILIBRE RÉEL : en fin de retraite, le
+   solde vaut le même POUVOIR D'ACHAT qu'à la bascule. On ne consomme que ce que
+   le rendement produit au-delà de l'inflation.
 
-   C'est bien un équilibre en euros courants. En pouvoir d'achat le capital
-   s'érode quand même de l'inflation : c'est ce que montre l'affichage « en
-   euros d'aujourd'hui », et c'est une information, pas un défaut du réglage. */
+   La cible n'est donc pas `pot` mais `pot × (1+i)^durée` : en euros courants le
+   solde doit monter au rythme de l'inflation pour ne rien perdre. C'est plat vu
+   « en euros d'aujourd'hui », montant vu en euros courants — les deux disent la
+   même chose. Sans inflation les deux cibles se confondent. */
 export function solveEquilibre(params) {
   const { pot, phase2 } = runSim(params);
   if (!phase2) return { ok: false, reason: "nophase2" };
   if (!(pot > 0)) return { ok: false, reason: "nopot" };
   if (!(params.dureeRetraite > 0)) return { ok: false, reason: "nopot" };
 
-  const brut = solveMaxRetrait(params, pot, { arrondi: "brut" });
-  if (!brut.ok) return { ...brut, cible: pot };
+  const i = (params.inflation || 0) / 100;
+  const cible = pot * Math.pow(1 + i, params.dureeRetraite);
 
-  const ecart = (p) => Math.abs(runSim(p).finalBalance - pot);
+  const brut = solveMaxRetrait(params, cible, { arrondi: "brut" });
+  if (!brut.ok) return { ...brut, cible };
+
+  const ecart = (p) => Math.abs(runSim(p).finalBalance - cible);
 
   if (params.modeRetrait === "pct") {
     // Le curseur avance par pas de 0,1 : on garde le cran le plus PROCHE de
@@ -280,7 +302,7 @@ export function solveEquilibre(params) {
       ecart({ ...params, tauxRetrait: haut }) < ecart({ ...params, tauxRetrait: bas })
         ? haut
         : bas;
-    return { ok: true, taux, clamped: brut.clamped, cible: pot };
+    return { ok: true, taux, clamped: brut.clamped, cible };
   }
 
   // Mode € : les montants sont des euros entiers, même raisonnement.
@@ -294,7 +316,7 @@ export function solveEquilibre(params) {
     ok: true,
     montants: retenus,
     retraitAn1: retraitAnnuel(retenus),
-    cible: pot,
+    cible,
   };
 }
 

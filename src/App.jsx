@@ -355,11 +355,17 @@ export default function App() {
     if (!equilibre.ok) return;
     if (modeRetrait === "pct") setTauxRetrait(equilibre.taux);
     else setRetraitsP2(equilibre.montants);
+    // L'équilibre est réel : la courbe n'est plate qu'en euros d'aujourd'hui.
+    // On bascule le graphe dessus, sinon le bouton semble ne pas tenir sa
+    // promesse — en euros courants le capital monte au rythme de l'inflation.
+    if (infl > 0) setVueReelle(true);
   };
 
-  // Le capital tient-il sa valeur en euros courants ?
-  const ecartFin = finalBalance - pot;
-  const stable = !depletedAge && phase2 && Math.abs(ecartFin) / Math.max(pot, 1) < 0.02;
+  // L'équilibre se juge en POUVOIR D'ACHAT : on compare le solde final et le
+  // capital de bascule, tous deux ramenés en euros d'aujourd'hui.
+  const ecartFin = sim.finalBalanceR - sim.potR;
+  const stable =
+    !depletedAge && phase2 && Math.abs(ecartFin) / Math.max(sim.potR, 1) < 0.02;
 
   const equilibreLabel = !equilibre.ok
     ? null
@@ -367,15 +373,27 @@ export default function App() {
       ? `${pct(equilibre.taux)} %/an`
       : `${eur(equilibre.retraitAn1)}/an`;
 
-  const equilibreAide = !equilibre.ok
-    ? equilibre.reason === "nophase2"
-      ? "Activez la phase retraite pour régler un retrait."
-      : equilibre.reason === "nobase"
-        ? "Ajoutez d'abord un retrait : le bouton met vos montants à l'échelle, il n'en invente pas."
-        : equilibre.reason === "impossible"
-          ? "Hors d'atteinte avec ce rendement."
-          : "Aucun capital à la bascule : rien à régler."
-    : `Fixe le retrait à ${equilibreLabel} : le capital finit là où il a commencé.`;
+  const equilibreAide = !equilibre.ok ? (
+    equilibre.reason === "nophase2" ? (
+      "Activez la phase retraite pour régler un retrait."
+    ) : equilibre.reason === "nobase" ? (
+      "Ajoutez d'abord un retrait : le bouton met vos montants à l'échelle, il n'en invente pas."
+    ) : equilibre.reason === "impossible" ? (
+      <>
+        Hors d'atteinte : même sans retirer un euro, un rendement de{" "}
+        {pct(tauxRendRetraite)} % ne rattrape pas {pct(infl)} % d'inflation. Le
+        pouvoir d'achat baisse quoi qu'il arrive.
+      </>
+    ) : (
+      "Aucun capital à la bascule : rien à régler."
+    )
+  ) : (
+    <>
+      Fixe le retrait à <b>{equilibreLabel}</b> : le capital garde le même
+      pouvoir d'achat du début à la fin de la retraite
+      {infl > 0 && <>, malgré {pct(infl)} % d'inflation par an</>}.
+    </>
+  );
 
   // --- Synthèse didactique (encart sombre) ---------------------------
   // On raconte la simulation dans l'ordre où on se la pose : combien
@@ -421,40 +439,74 @@ export default function App() {
           <b>{Math.floor(depletedAge)} ans</b>, avant les {sim.dureeMaxAge} ans
           prévus.
         </p>
-      ) : stable ? (
-        <p className="sy-l sy-ok">
-          Vous ne consommez que ce que le capital rapporte : il reste stable, à{" "}
-          <b>{eur(finalBalance)}</b> à {sim.dureeMaxAge} ans. C'est le point
-          d'équilibre.
-        </p>
-      ) : ecartFin > 0 ? (
-        <p className="sy-l sy-ok">
-          Vous retirez moins que ce que le capital rapporte : il continue de
-          grossir et atteint <b>{eur(finalBalance)}</b> à {sim.dureeMaxAge} ans,
-          soit {eur(ecartFin)} de plus qu'à la bascule.
-        </p>
       ) : (
         <p className="sy-l">
-          Vous entamez le capital : il descend à <b>{eur(finalBalance)}</b> à{" "}
-          {sim.dureeMaxAge} ans, soit {eur(-ecartFin)} de moins qu'à la bascule.
-          Il tient la distance, mais ne se reconstitue pas.
+          À {sim.dureeMaxAge} ans il reste <b>{eur(finalBalance)}</b>
+          {infl > 0 && (
+            <>
+              {" "}
+              — soit <b>{eur(sim.finalBalanceR)}</b> en euros d'aujourd'hui,
+              une fois retirées {pct(infl)} % d'inflation par an
+            </>
+          )}
+          .
         </p>
       )}
 
+      {/* Le verdict se lit en pouvoir d'achat : c'est la seule comparaison
+          honnête entre un montant de départ et un montant 25 ans plus tard. */}
+      {!depletedAge &&
+        (stable ? (
+          <p className="sy-l sy-ok">
+            <b>C'est le point d'équilibre.</b> Votre capital vaut à la fin
+            exactement ce qu'il valait à la bascule
+            {infl > 0 ? " en pouvoir d'achat" : ""} : vous ne consommez que ce
+            qu'il rapporte {infl > 0 ? "au-delà de l'inflation" : ""}.
+          </p>
+        ) : ecartFin > 0 ? (
+          <p className="sy-l sy-ok">
+            Vous retirez moins que ce que le capital rapporte
+            {infl > 0 ? " au-delà de l'inflation" : ""} : il s'enrichit de{" "}
+            <b>{eur(ecartFin)}</b> de pouvoir d'achat sur la retraite.
+          </p>
+        ) : (
+          <p className="sy-l">
+            Votre capital perd <b>{eur(-ecartFin)}</b> de pouvoir d'achat sur la
+            retraite
+            {infl > 0 && (
+              <>
+                . En euros il {finalBalance >= pot ? "monte" : "descend"}, mais
+                pas assez vite pour suivre l'inflation
+              </>
+            )}
+            . Il tient la distance, sans se maintenir.
+          </p>
+        ))}
+
       {infl > 0 && !depletedAge && (
         <p className="sy-l sy-note">
-          Attention au pouvoir d'achat : avec {pct(infl)} % d'inflation par an,
-          ces {eur(finalBalance)} de vos {sim.dureeMaxAge} ans ne valent que{" "}
-          <b>{eur(sim.finalBalanceR)}</b> d'aujourd'hui, et votre revenu de{" "}
-          {eur(revenuDebut)}/mois en vaut <b>{eur(revenuDebut * sim.deflateurFin)}</b>{" "}
-          en fin de parcours. Un capital stable en euros s'érode quand même.
+          Ce que ça change au quotidien : en euros d'aujourd'hui, votre revenu
+          mensuel vaut <b>{eur(sim.revenuDebutR)}</b> au début
+          {Math.abs(sim.revenuFinR - sim.revenuDebutR) >= 1 && (
+            <>
+              {" "}
+              et <b>{eur(sim.revenuFinR)}</b> à la fin
+            </>
+          )}
+          .{" "}
+          {Math.abs(sim.revenuFinR - sim.revenuDebutR) < Math.max(sim.revenuDebutR, 1) * 0.03
+            ? "Il monte en euros, mais juste assez pour compenser l'inflation : votre train de vie ne bouge pas."
+            : sim.revenuFinR < sim.revenuDebutR
+              ? "Il perd du terrain sur l'inflation : votre train de vie se réduit avec le temps."
+              : "Il gagne du terrain sur l'inflation : votre train de vie s'améliore avec le temps."}
         </p>
       )}
 
       {equilibre.ok && !stable && (
         <p className="sy-l sy-note">
-          Pour un capital parfaitement stable, il faudrait retirer{" "}
-          <b>{equilibreLabel}</b>.
+          Pour que le capital garde exactement sa valeur, il faudrait retirer{" "}
+          <b>{equilibreLabel}</b>
+          {infl > 0 && <> — c'est le bouton « retrait d'équilibre »</>}.
         </p>
       )}
     </>
@@ -694,7 +746,6 @@ export default function App() {
                     className="maxbtn"
                     onClick={appliquerEquilibre}
                     disabled={!equilibre.ok}
-                    title={equilibreAide}
                   >
                     Régler au retrait d'équilibre
                   </button>
